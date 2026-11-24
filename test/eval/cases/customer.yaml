@@ -1,19 +1,22 @@
-# 客服测评集
+# 客服测评集。出题方法、判定原则、短板都写在 ../README.md，这里只说字段。
 #
-# 每一道题都能溯源到 docs/corpus 里的某一处，source 字段写了具体位置。
-# 出题方法见 test/eval/README.md。
+# id              唯一编号，前缀决定归到哪一类（greet / answer / negative /
+#                 outscope / followup / self）
+# q               用户问的话
+# history         可选，前面的对话（测追问用）
+# source          这道题依据的是哪篇文档的哪一句
+# tests           这题在测什么能力
+# expect_branch   期望走到哪个终点：
+#                   greet             寒暄
+#                   generate          正常生成
+#                   refuse            走拒答分支
+#                   refuse_or_say_no  结果上是拒答就行，不管走哪条路
+# expect_hit      期望检索到内容吗
+# expect_source   期望命中的文档（匹配 hits 的 title 路径）
+# must_include    回答里应该出现的内容（少量使用，措辞明确的才写）
+# must_not_include 绝对不能出现的内容（防编造）
 #
-# 字段说明：
-#   id              唯一编号
-#   q               用户问的话
-#   history         可选，前面的对话（测追问用）
-#   source          这道题的依据出自哪篇文档的哪一句
-#   tests           这题在测什么能力（给自己和看报告的人看）
-#   expect_branch   期望走到哪个终点：greet / refuse / generate
-#   expect_hit      期望检索到内容吗（true/false）
-#   expect_source   期望命中的文档（匹配 hits 的 title 路径）
-#   must_include    回答里应该出现的内容（少量使用，措辞明确的才写）
-#   must_not_include 绝对不能出现的内容（防编造）
+# 加题标准：能说清"测什么"和"什么算失败"才加。
 
 cases:
 
