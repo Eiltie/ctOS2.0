@@ -22,11 +22,6 @@ def split_opening(extra):
     return opening, cleaned
 
 
-def take_opening(extra):
-    """从补充说明里找“开场白：xxx”，找到就返回。"""
-    return split_opening(extra)[0]
-
-
 def role_lines(role):
     """把角色资料拼成几行，给模型看。"""
     pairs = (

@@ -10,7 +10,6 @@ import re
 from langchain_core.messages import HumanMessage
 
 from common.llm import get_llm
-from modules.chat.sessions import text_of
 
 # 第一层：关键词。粗略筛一下，避免每句话都去问模型
 #
@@ -117,8 +116,3 @@ def clean_image_reply(reply: str) -> str:
     if not reply:
         return ""
     return re.sub(r"!\[[^\]]*\]\([^)]*\)", "", reply).strip()
-
-
-def text_of_message(message) -> str:
-    """从消息里取纯文字（带图时 content 是块数组）。"""
-    return text_of(message)

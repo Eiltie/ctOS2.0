@@ -7,8 +7,6 @@
 这里的 tenant_of() 只是给业务路由用的薄壳，语义更直白——「我要当前租户」。
 """
 
-from fastapi import HTTPException
-
 from api.routes.auth import current_tenant
 from databases.modules.db_chat import get_image
 from modules.chat.attachments import MAX_IMAGES_PER_MESSAGE
@@ -65,12 +63,3 @@ def sse_headers():
         "Cache-Control": "no-cache",
         "X-Accel-Buffering": "no",
     }
-
-
-def require_tenant(authorization: str | None) -> int:
-    """要求登录但不用返回值的路由用这个。
-
-    客服、角色搜索这类"只要求登录、不落库"的接口调用它，
-    免得写 `tenant_of(authorization)` 然后丢掉返回值被 linter 报。
-    """
-    return tenant_of(authorization)
