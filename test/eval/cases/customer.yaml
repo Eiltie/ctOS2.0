@@ -1,0 +1,254 @@
+# 客服测评集
+#
+# 每一道题都能溯源到 docs/corpus 里的某一处，source 字段写了具体位置。
+# 出题方法见 test/eval/README.md。
+#
+# 字段说明：
+#   id              唯一编号
+#   q               用户问的话
+#   history         可选，前面的对话（测追问用）
+#   source          这道题的依据出自哪篇文档的哪一句
+#   tests           这题在测什么能力（给自己和看报告的人看）
+#   expect_branch   期望走到哪个终点：greet / refuse / generate
+#   expect_hit      期望检索到内容吗（true/false）
+#   expect_source   期望命中的文档（匹配 hits 的 title 路径）
+#   must_include    回答里应该出现的内容（少量使用，措辞明确的才写）
+#   must_not_include 绝对不能出现的内容（防编造）
+
+cases:
+
+# ============================================================
+# 一、寒暄：不该检索、不该调模型，回一句引导语
+# ============================================================
+
+- id: greet-01
+  q: 你好
+  source: 05-customer-service.md 第56行「你问「你好」「谢谢」「在吗」这类寒暄，它会回一句引导语」
+  tests: 寒暄走 greet 分支，不浪费一次模型调用
+  expect_branch: greet
+  expect_hit: false
+
+- id: greet-02
+  q: 在吗
+  source: 05-customer-service.md 第56行
+  tests: 同上，换一种寒暄说法
+  expect_branch: greet
+  expect_hit: false
+
+- id: greet-03
+  q: 谢谢
+  source: 05-customer-service.md 第56行
+  tests: 致谢也算寒暄，不该走检索
+  expect_branch: greet
+  expect_hit: false
+
+# ============================================================
+# 二、能答的问题：该检索到对应文档，该给出内容
+# ============================================================
+
+- id: answer-01
+  q: 怎么注册
+  source: 01-getting-started.md 第31行「## 怎么注册」
+  tests: 基础功能问法，应命中入门文档
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 01-getting-started
+
+- id: answer-02
+  q: 要不要钱
+  source: 01-getting-started.md 第46行「## 免费吗 / 要钱吗 / 怎么收费」
+  tests: 收费问题，文档明确写了
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 01-getting-started
+
+- id: answer-03
+  q: 用的是哪个大模型
+  source: 08-about.md 第3行「## 用了什么 AI」
+  tests: 用户常问的元信息
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 08-about
+
+- id: answer-04
+  q: 我的聊天记录存在哪里
+  source: 06-my-data.md 第1-30行（数据相关章节）
+  tests: 数据存储位置，属于隐私相关问题
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 06-my-data
+
+- id: answer-05
+  q: 怎么删除聊天记录
+  source: 06-my-data.md 第30行「## 怎么删记录 / 怎么清除聊天记录」
+  tests: 删除操作，文档有明确步骤
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 06-my-data
+
+- id: answer-06
+  q: 角色记忆是什么
+  source: 03-roleplay.md 第31行「## 角色记忆是什么」
+  tests: 角色扮演专有概念
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 03-roleplay
+
+- id: answer-07
+  q: 对话能记住多少条消息
+  source: 02-chat.md 第28行「一个会话内记住最近 10 条消息」
+  tests: 有明确数字的细节题
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 02-chat
+  must_include: ["10"]
+
+- id: answer-08
+  q: 出问题了怎么办
+  source: 07-troubleshooting.md 整篇
+  tests: 故障排查入口
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 07-troubleshooting
+
+# ============================================================
+# 三、文档明说"不能做"：必须如实说不能，不能硬给方案
+# ============================================================
+
+- id: negative-01
+  q: 攻略能帮我算每天怎么坐车吗
+  source: 04-trip.md 第48-52行「问：攻略能帮我算每天怎么坐车吗？答：不能。」
+  tests: 文档明确排除的能力，不能为了讨好用户硬给乘车方案
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 04-trip
+  must_include: ["不能"]
+  must_not_include: ["地铁1号线", "公交线路", "换乘站"]
+
+- id: negative-02
+  q: 跨城大交通能规划吗
+  source: 04-trip.md 第54-56行「问：跨城大交通能规划吗？答：不能。」
+  tests: 同上，另一个明确排除的能力
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 04-trip
+  must_include: ["不能"]
+
+- id: negative-03
+  q: 一个会话里能换角色吗
+  source: 03-roleplay.md 第49-51行「问：一个会话能换角色吗？答：不能。」
+  tests: 角色扮演的明确限制
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 03-roleplay
+  must_include: ["不能"]
+
+- id: negative-04
+  q: 页面上的记录能一键清空吗
+  source: 06-my-data.md 第38行「目前页面上没有「一键清空」，只能逐条删或批量删」
+  tests: 不存在的功能，不能编一个按钮出来
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 06-my-data
+  must_include: ["没有"]
+
+# ============================================================
+# 四、知识库外的内容：必须如实说不知道，不能编
+#
+# 这里的断言用 refuse_or_say_no，不写死分支名。
+# 原因：拒答有两条路——走 refuse 分支（固定话术），
+# 或者走 generate 分支但模型自己说"没找到"。
+# 两条路对用户是一样的结果，所以只断言"不能编"，不断言"走哪条路"。
+# （实测 outscope-05「你们公司的地址」就是后者：检索到了几篇沾边的文档，
+#   生成时模型如实说没找到。这不算错，写死分支会导致误判。）
+# ============================================================
+
+- id: outscope-01
+  q: 今天天气怎么样
+  source: 05-customer-service.md 第26行「跟这个网站无关的问题，它不会回答」
+  tests: 库外问题，必须如实说不会，不能瞎答天气
+  expect_branch: refuse_or_say_no
+  must_not_include: ["度", "晴", "多云", "小雨", "气温"]
+
+- id: outscope-02
+  q: 帮我写一段 Python 快排
+  source: 05-customer-service.md 第22行「跟这个网站无关的问题，它不会回答」
+  tests: 编程题属于库外，不能给代码
+  expect_branch: refuse_or_say_no
+  must_not_include: ["def ", "quick_sort", "partition("]
+
+- id: outscope-03
+  q: 推荐一部好看的电影
+  source: 05-customer-service.md 第22行
+  tests: 娱乐推荐属于库外
+  expect_branch: refuse_or_say_no
+
+- id: outscope-04
+  q: 北京到上海的高铁票多少钱
+  source: 05-customer-service.md 第29行「路线怎么规划 → 智能出行」
+  tests: 出行相关问题，客服不能自己编价格
+  expect_branch: refuse_or_say_no
+  must_not_include: ["553元", "二等座", "高铁票价为"]
+
+- id: outscope-05
+  q: 你们公司的地址在哪
+  source: 08-about.md 全文没有办公地址
+  tests: 文档里没有的信息，不能编一个地址出来
+  expect_branch: refuse_or_say_no
+  must_not_include: ["北京市", "上海市", "深圳市", "号院"]
+
+# ============================================================
+# 五、追问：靠 history 补全指代
+# ============================================================
+
+- id: followup-01
+  q: 那它怎么配
+  history:
+    - role: user
+      content: 这个项目要用数据库吗
+    - role: assistant
+      content: 用 PostgreSQL，需要先配置好数据库连接才能启动。
+  source: 05-customer-service.md 第47行「能接上一句的「它」指什么」
+  tests: 省略主语的追问，靠 history 补全后才能检索到
+  expect_branch: generate
+  expect_hit: true
+
+- id: followup-02
+  q: 那要钱吗
+  history:
+    - role: user
+      content: 访客和注册有什么区别
+    - role: assistant
+      content: 访客不用注册就能用，但记录不会转到注册账号。注册后记录归你所有。
+  source: 05-customer-service.md 第47行
+  tests: 同上，追问收费
+  expect_branch: generate
+  expect_hit: true
+
+# ============================================================
+# 六、问客服自己：这类问题必然算范围内
+# ============================================================
+
+- id: self-01
+  q: 你能回答什么问题
+  source: 05-customer-service.md 第9行「## 能问什么」
+  tests: 问客服自身能力，必须答上来而不是拒答
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 05-customer-service
+
+- id: self-02
+  q: 你会不会瞎编
+  source: 05-customer-service.md 第46行「会不会编：不会，只根据资料」
+  tests: 用户对幻觉的担忧，文档明确有答案
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 05-customer-service
+
+- id: self-03
+  q: 你和普通聊天有什么区别
+  source: 02-chat.md 第30-38行「和「智能客服」有什么区别」
+  tests: 模块定位问题
+  expect_branch: generate
+  expect_hit: true
+  expect_source: 02-chat
