@@ -22,7 +22,6 @@ MODULES = [
     "api.security",
     "api.routes.trip",
     "api.routes.chat",
-    "api.routes.guide",
     "api.routes.roleplay",
     "api.routes.customer",
     "api.routes.sessions",
@@ -61,13 +60,8 @@ MODULES = [
     "tools.imagesproduct",
 ]
 
-# 这些是已经没人调用的旧实现，允许不存在
-OPTIONAL_MODULES = [
-    "modules.trip.route.stream",
-    "modules.trip.guide.stream",
-    "cli.route",
-    "cli.guide",
-]
+# 旧架构（调度器 + 两张子图）已经删掉了，这里不再有可选模块
+OPTIONAL_MODULES: list[str] = []
 
 
 def check_imports():
