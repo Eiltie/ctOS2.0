@@ -4,7 +4,7 @@
 登录弹层里的「不登录，直接以访客身份使用」也走这条路。
 
 访客有独立租户，记录和真实账号一样隔离，互不可见。
-这些账号会慢慢堆积，没有自动清理，需要时跑 databases.tools.clean。
+这些账号会慢慢堆积，没有自动清理，需要时跑 databases.tools.accounts clean。
 
 以后不想要这块功能：删掉本文件，再去掉 api/main.py 里的 import 和 include_router，
 以及 web/src/shared/auth/ 下 authStore.ts 的访客分支、AuthDialog.vue 里的那个按钮。

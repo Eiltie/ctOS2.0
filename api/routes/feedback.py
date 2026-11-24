@@ -1,7 +1,7 @@
 """反馈路由：/feedback，用户提交评价和意见。
 
 独立功能，和三个业务模块没有关系。
-不需要了，删掉这个文件 + databases/modules/db_feedback.py + feedback_view.py 即可。
+不需要了，删掉这个文件 + databases/modules/db_feedback.py + api/main.py 里的注册即可。
 """
 
 import time

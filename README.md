@@ -160,11 +160,12 @@ python -X utf8 -m cli.customer    # 客服
 # 改了客服知识库后重新入库，然后重启服务
 python -X utf8 -m modules.customer.rag.rag_ingest
 
-# 看数据库
-python -X utf8 -m databases.tools.view
-
-# 清数据（也支持双击 databases\tools\清理数据库-本机.bat）
-python -X utf8 -m databases.tools.clean
+# 数据库维护（看账号、清测试账号、翻聊天记录）
+python -X utf8 -m databases.tools.accounts                # 看所有账号
+python -X utf8 -m databases.tools.accounts clean          # 删临时/测试账号
+python -X utf8 -m databases.tools.accounts chats          # 最近的聊天会话
+python -X utf8 -m databases.tools.accounts trip 8         # 看出行会话 8 的完整内容
+python -X utf8 -m databases.tools.accounts stats          # 各表行数
 ```
 
 Windows 控制台默认 GBK，不加 `-X utf8` 中文会乱码。
