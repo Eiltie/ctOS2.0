@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 /**
  * 智能出行。
  *
@@ -7,8 +7,8 @@
  *
  * 和后端的设计对应：
  *   用户不需要选「我要路线还是攻略」，说一句话，
- *   Agent 自己判断走哪条子图。所以界面上也没有「模式切换」。
- *   每一轮的形态由事件决定，界面跟着画。
+ *   Agent 自己决定查什么、说什么。所以界面上也没有「模式切换」。
+ *   每一轮就是一段回答 + 可折叠的工具痕迹，需要拍板时弹出卡片。
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
@@ -63,9 +63,9 @@ watch(
     const last = state.turns.at(-1)
     if (!last) return ''
     return (
-      last.chatReply +
-      Object.values(last.sections).join('') +
+      last.reply +
       last.phase +
+      last.tools.length +
       (last.pending ? '1' : '')
     )
   },

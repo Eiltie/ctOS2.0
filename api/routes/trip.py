@@ -4,6 +4,8 @@
 路线和攻略都是它内部的能力，用户不需要（也没法）选。
 """
 
+from typing import Any
+
 from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -14,13 +16,23 @@ from databases.modules.db_trip import delete_trip, delete_trips, get_trip, list_
 from modules.chat.sessions import build_user_message
 from modules.trip.route.stream import resume_with_place, route_choose_stream
 from modules.trip.stream import trip_stream
+from modules.trip.resume import pending_question, resume_service
+from modules.trip.session import tenant_of_thread
 
 router = APIRouter(prefix="/trip", tags=["智能出行"])
 
 
 class TripRequest(BaseModel):
     query: str
-    history: list[str] = []
+    # 历史对话。两种写法都认：
+    #   "用户说过的话"                     → 当作用户发言
+    #   ["user"|"ai", "那句话"]            → 带上是谁说的
+    # 第二种是为了让模型看得到自己上一轮说过什么。
+    #
+    # 类型写 list[Any] 而不是 list[str | tuple[str, str]]：
+    #   Pydantic 的联合类型里 str 排在前面时，遇到 list 会直接报
+    #   "Input should be a valid string"，轮不到 tuple 匹配。
+    history: list[Any] = []
     # 不传 = 新开一个出行会话
     chat_id: int | None = None
     # 本轮的图片，和 /chat 一样先上传拿 id
@@ -40,6 +52,13 @@ class PlaceChoiceRequest(BaseModel):
     place: str
 
 
+class ResumeRequest(BaseModel):
+    """Agent 停在 ask_user 等人回答，用户给了答案，接着跑。"""
+    thread_id: str
+    answer: str
+    chat_id: int | None = None
+
+
 class TripDeleteBatch(BaseModel):
     """批量删除的请求体：要删的会话 id 列表。"""
     ids: list[int] = []
@@ -49,6 +68,47 @@ class TripDeleteBatch(BaseModel):
 async def trip_ping():
     """出行模块存活检测（不需要登录，给监控用）。"""
     return {"ok": True, "module": "智能出行"}
+
+
+@router.post("/resume")
+async def trip_resume(
+    req: ResumeRequest,
+    authorization: str | None = Header(default=None),
+):
+    """Agent 停在 ask_user 等人回答，用户给了答案，接着往下跑。
+
+    answer 可以是用户点的那一项，也可以是用户自己打字说的话。
+    """
+    tenant_id = tenant_of(authorization)
+
+    # 校验这个线程号确实属于当前租户，防止拿别人的会话接着跑
+    if tenant_of_thread(req.thread_id) not in ("", str(tenant_id)):
+        raise HTTPException(status_code=403, detail="这个会话不属于你")
+
+    return StreamingResponse(
+        _resume_stream(req.thread_id, req.answer, req.chat_id, tenant_id),
+        media_type="text/event-stream",
+        headers=sse_headers(),
+    )
+
+
+async def _resume_stream(thread_id, answer, chat_id, tenant_id):
+    """把同步的恢复流程包进工作线程。"""
+    async for event in stream_from_thread(
+        resume_service(thread_id, answer, chat_id=chat_id, tenant_id=tenant_id)
+    ):
+        yield event
+
+
+@router.get("/pending/{thread_id}")
+async def trip_pending(thread_id: str, authorization: str | None = Header(default=None)):
+    """取出这次暂停问的是什么。前端刷新后重开卡片时用。"""
+    tenant_id = tenant_of(authorization)
+
+    if tenant_of_thread(thread_id) not in ("", str(tenant_id)):
+        raise HTTPException(status_code=403, detail="这个会话不属于你")
+
+    return pending_question(thread_id) or {"question": "", "options": []}
 
 
 @router.post("/chat")

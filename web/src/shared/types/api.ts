@@ -174,63 +174,60 @@ export interface TripDetail {
 // ---------------------------------------------------------------- 流式事件
 
 /**
- * 出行的事件（POST /trip/chat、/trip/route/choose、/trip/route/place、/guide/spots）
+ * 出行的事件（POST /trip/chat、POST /trip/resume）
  *
- * 一条流里会先后出现这些 type，前端要按 type 分派处理。
- * 字段大多是可选的 —— 每种事件只带自己需要的那几个。
+ * 现在的形态和以前完全不同：
+ *   以前是「固定流程」，事件按四段（问候/对比/推荐/提醒）往下推；
+ *   现在是一个 Agent 循环，它自己决定查什么、说什么，
+ *   所以事件只描述「它现在在做什么」「它说了什么」。
+ *
+ * 一条流里会先后出现这些 kind。
  */
 export type TripEvent =
   /** 进度提示 / 8 秒心跳。只显示在「正在做什么」，不产生内容 */
   | { kind: 'SAY'; text: string }
-  /** Agent 直接回答一个提问。chat_id 是这个回答落库后的会话 id */
-  | { kind: 'CHAT'; message: string; chat_id: number | null }
-  /** 开始做事。mode=ROUTE 是路线，mode=TRAVEL 是攻略 */
-  | { kind: 'START'; mode?: 'ROUTE' | 'TRAVEL'; query?: string }
-  /** 进度条走到某一步。key 是步骤名 */
-  | { kind: 'STEP'; key: string; text: string }
-  /** 逐字推送。key 说明这段字属于哪一段 */
-  | { kind: 'TOKEN'; key: string; text: string }
-  /** 某一段定稿。key 是哪一段，text 是完整内容 */
-  | { kind: 'DONE'; key: string; text: string }
-  /** 路线停住，等用户选方案 */
+  /** 开始调一个工具。name 是工具名，args 是参数摘要，text 是给用户看的进度话 */
+  | {
+      kind: 'TOOL'
+      name: string
+      args: string
+      text: string
+    }
+  /** 工具跑完了。result 是结果摘要（成品类工具会是空串） */
+  | { kind: 'TOOL_OK'; name: string; result: string }
+  /** 逐字推送。现在只有一段正文，不再分段 */
+  | { kind: 'TOKEN'; text: string }
+  /** 这一轮说完了。thread_id 后续恢复要用 */
+  | { kind: 'DONE'; text: string; chat_id: number | null; thread_id: string }
+  /**
+   * Agent 停下来等人拍板。
+   *
+   * 这是真正的暂停：前端要把问题、选项显示成卡片，
+   * 用户选了之后打 POST /trip/resume 才继续跑。
+   */
   | {
       kind: 'ASK'
       thread_id: string
       question: string
-      options: RouteOption[]
-      recommended_id: string
-      recommended_name: string
-      recommended_text: string
-    }
-  /** 地名认不准，等用户从候选里挑 */
-  | {
-      kind: 'ASK_PLACE'
-      question: string
-      name: string
-      options: PlaceOption[]
-      chat_id: number | null
-      thread_id: string
-    }
-  /** 攻略停住，等用户勾景点 */
-  | {
-      kind: 'ASK_SPOTS'
-      thread_id: string
-      question: string
-      spots: string
-      spot_names: string[]
+      options: string[]
     }
   /** 出错了。message 是可以直接给用户看的文案 */
   | { kind: 'ERROR'; message: string }
-  /** 这一轮已经落库 */
-  | { kind: 'SAVED'; chat_id: number }
-  /**
-   * AI 生成了一张图（路线示意图 / 行程海报）。
-   *
-   * 出行这边的生图是「能力补充」：
-   * 路线或攻略做完后 Agent 主动问一句，用户说要才画。
-   * 取图走 GET /chat/attachment/{image_id}，和用户上传的图同一条路。
-   */
-  | { kind: 'IMAGE'; image_id: number; chat_id: number | null }
+
+/** ASK 事件里的一个选项（现在就是一句人话，字符串本身） */
+
+/** 兼容存量类型：历史记录里仍然有三段式的旧数据 */
+export interface LegacyTripAiOutput {
+  chat_reply?: string
+  route_need?: string
+  route_compare?: string
+  route_decision?: string
+  route_tips?: string
+  weather?: string
+  spots?: string
+  itinerary?: string
+  advice?: string
+}
 
 /** ASK 事件里的一条路线候选 */
 export interface RouteOption {

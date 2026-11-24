@@ -93,6 +93,36 @@ def _lookup_city(city: str) -> dict | None:
     return None
 
 
+def _fetch_forecast(city_info, first_day, last_day):
+    """取预报数据，失败自动重试一次；两次都失败返回 None。
+
+    为什么重试 2 次而不是 1 次：
+        Open-Meteo 的 SSL 握手会偶发超时，实测第一次失败、第二次就成功。
+        多试一次能把绝大多数偶发失败吃掉；试太多次又会拖慢回复，所以两次。
+
+    为什么第二次超时短一点：
+        第一次已经耗掉 15 秒了，再等 15 秒用户会觉得卡死。
+        第二次给 10 秒足够——建连正常的话 1 秒内就返回。
+    """
+    params = {
+        "latitude": city_info["latitude"],
+        "longitude": city_info["longitude"],
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min",
+        "timezone": city_info.get("timezone", "Asia/Shanghai"),
+        "start_date": str(first_day),
+        "end_date": str(last_day),
+    }
+
+    for attempt, timeout in enumerate((15, 10)):
+        try:
+            response = httpx.get(FORECAST_URL, timeout=timeout, params=params)
+            return response.json().get("daily") or {}
+        except Exception as e:
+            print(f"[天气] 第 {attempt + 1} 次请求失败：{type(e).__name__} {e}")
+
+    return None
+
+
 # 这个 @tool 是让 AI 能调这个函数用的，它自己不收参数，
 # AI 是看下面函数的参数名和说明来决定怎么传的
 @tool
@@ -144,17 +174,16 @@ def get_weather(city: str, days: int = 3, start_date: str = "") -> str:
                 f"建议出发前用手机天气 App 再确认一次。")
 
     # 拿天气数据。经纬度这两个是必须给的，剩下几个不写也行
-    try:
-        forecast = httpx.get(FORECAST_URL, timeout=15, params={
-            "latitude": city_info["latitude"],
-            "longitude": city_info["longitude"],
-            "daily": "weather_code,temperature_2m_max,temperature_2m_min",
-            "timezone": city_info.get("timezone", "Asia/Shanghai"),
-            "start_date": str(first_day),
-            "end_date": str(last_day),
-        }).json().get("daily") or {}
-    except Exception as e:
-        return f"查询天气失败（{e}），请稍后重试。"
+    #
+    # 为什么要重试：
+    #   实测 api.open-meteo.com 的 SSL 握手会偶发超时（大概每三五次一次），
+    #   而且第一次失败、紧接着重试就成功了——是建连阶段的问题，不是接口本身。
+    #   不重试的话，用户就会看到"查不到天气"，但实际上数据是有的。
+    forecast = _fetch_forecast(city_info, first_day, last_day)
+
+    if forecast is None:
+        return (f"查询天气失败（网络连不上天气服务），请稍后重试。"
+                f"如果急着回答，可以按常识说个大概，但要说明这是经验判断。")
 
     forecast_dates = forecast.get("time") or []
     if not forecast_dates:

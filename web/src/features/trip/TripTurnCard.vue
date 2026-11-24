@@ -2,22 +2,18 @@
 /**
  * 出行里的一轮。
  *
- * 三种形态：
- *   CHAT   —— 一个普通气泡（Agent 直接回答）
- *   ROUTE  —— 四段卡片：需求确认 / 路线对比 / 推荐方案 / 出发提醒
- *   TRAVEL —— 四段卡片：天气 / 景点清单 / 行程安排 / 游玩建议
+ * 现在没有「三种形态」了，一轮就是：
+ *   1. 用户提问
+ *   2. Agent 的回答（流式，一段自然语言）
+ *   3. 回答下面折叠的工具调用痕迹（它查了什么）
+ *   4. 如果需要，一张「等你拍板」的卡片
  *
- * 每一段都可能还在流式输出，所以卡片表头显示「生成中」或「完成」。
- * 停下来等用户操作时，下面挂对应的面板。
+ * 工具痕迹默认收起。这样界面干净，但想核对它查了什么可以点开看。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { TripTurn } from './events'
-import { GUIDE_SECTIONS, ROUTE_SECTIONS, SECTION_LABELS } from './events'
-import RouteAskPanel from './RouteAskPanel.vue'
-import PlaceAskPanel from './PlaceAskPanel.vue'
-import SpotsAskPanel from './SpotsAskPanel.vue'
+import AskPanel from './AskPanel.vue'
 import AttachmentImage from '@/shared/attachments/AttachmentImage.vue'
-import GeneratedImage from '@/shared/attachments/GeneratedImage.vue'
 import { tripStore } from './store'
 
 const props = defineProps<{
@@ -26,30 +22,24 @@ const props = defineProps<{
   isLast: boolean
 }>()
 
-/** 这一轮该显示哪些段落（按形态） */
-const sectionKeys = computed(() => {
-  if (props.turn.kind === 'ROUTE') return ROUTE_SECTIONS
-  if (props.turn.kind === 'TRAVEL') return GUIDE_SECTIONS
-  return []
-})
+/** 工具痕迹默认收起 */
+const showTools = ref(false)
 
-/** 已经出现过内容的段（按出现顺序） */
-const visibleSections = computed(() =>
-  props.turn.sectionStates.filter((s) => props.turn.sections[s.key]?.length),
+const hasTools = computed(() => props.turn.tools.length > 0)
+
+/** 工具那一行的摘要：查天气、查路线、排攻略… */
+const toolSummary = computed(() =>
+  props.turn.tools.map((tool) => tool.text.replace('正在', '').replace('…', '')).join('、'),
 )
 
-const kindLabel = computed(() => {
-  if (props.turn.kind === 'ROUTE') return '路线'
-  if (props.turn.kind === 'TRAVEL') return '攻略'
-  return ''
-})
+/** 还在思考（没正文、没卡片、还在跑） */
+const isThinking = computed(
+  () => props.turn.streaming && !props.turn.reply && !props.turn.pending && !props.turn.error,
+)
 
-/** 进度：第几段 / 共几段 */
-const progressText = computed(() => {
-  if (!sectionKeys.value.length) return ''
-  const done = props.turn.sectionStates.filter((s) => s.done).length
-  return `${done}/${sectionKeys.value.length}`
-})
+function answer(text: string) {
+  tripStore.answerQuestion(props.turn, text)
+}
 </script>
 
 <template>
@@ -66,84 +56,42 @@ const progressText = computed(() => {
       </div>
     </div>
 
-    <!-- ==================== CHAT：直接回答 ==================== -->
-    <div v-if="turn.kind === 'CHAT' && (turn.chatReply || turn.streaming)" class="msg msg--ai">
+    <!-- Agent 的回答 -->
+    <div class="msg msg--ai">
       <div class="msg-avatar">ct</div>
       <div class="msg-body">
-        <div v-if="turn.streaming && !turn.chatReply" class="msg-bubble msg-bubble--typing">
+        <!-- 还在想：显示当前在干什么 -->
+        <div v-if="isThinking" class="msg-bubble msg-bubble--typing">
           {{ turn.phase || '正在思考…' }}
           <span class="dot" /><span class="dot" /><span class="dot" />
         </div>
-        <div v-else class="msg-bubble-plain">{{ turn.chatReply }}</div>
 
-        <!-- AI 生成的图（路线示意图 / 行程海报） -->
-        <div v-if="turn.imageIds.length" class="msg-generated">
-          <GeneratedImage v-for="id in turn.imageIds" :key="id" :image-id="id" />
+        <!-- 正文 -->
+        <div v-else-if="turn.reply" class="msg-bubble-plain">{{ turn.reply }}</div>
+
+        <!-- 工具痕迹：它查了什么 -->
+        <div v-if="hasTools" class="trace">
+          <button type="button" class="trace-toggle" @click="showTools = !showTools">
+            <span class="trace-caret">{{ showTools ? '▾' : '▸' }}</span>
+            查了 {{ turn.tools.length }} 项：{{ toolSummary }}
+          </button>
+
+          <div v-if="showTools" class="trace-list">
+            <div v-for="tool in turn.tools" :key="tool.uid" class="trace-item">
+              <div class="trace-name">
+                <span class="trace-state" :class="{ 'trace-state--doing': !tool.done }">
+                  {{ tool.done ? '✓' : '·' }}
+                </span>
+                {{ tool.name }}
+                <span v-if="tool.args" class="trace-args">{{ tool.args }}</span>
+              </div>
+              <div v-if="tool.result" class="trace-result">{{ tool.result }}</div>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
 
-    <!-- ==================== ROUTE / TRAVEL：四段卡片 ==================== -->
-    <div v-if="turn.kind !== 'CHAT'" class="turn-body">
-      <!-- 形态标签 + 进度 -->
-      <div class="turn-head">
-        <span class="kind-badge" :class="`kind-badge--${turn.kind.toLowerCase()}`">
-          {{ turn.kind === 'ROUTE' ? '🛣' : '🗺' }} {{ kindLabel }}
-        </span>
-        <span v-if="turn.streaming && turn.phase" class="turn-phase">{{ turn.phase }}</span>
-        <span v-else-if="progressText" class="turn-progress">{{ progressText }} 段完成</span>
-      </div>
-
-      <!-- 各段卡片 -->
-      <div
-        v-for="section in visibleSections"
-        :key="section.key"
-        class="section-card"
-        :class="{ 'section-card--active': section.streaming }"
-      >
-        <div class="section-head">
-          <span class="section-title">{{ SECTION_LABELS[section.key] ?? section.key }}</span>
-          <span v-if="section.streaming" class="section-state section-state--doing">
-            <span class="mini-dot" /> 生成中
-          </span>
-          <span v-else-if="section.done" class="section-state section-state--done">✓ 完成</span>
-        </div>
-        <div class="section-body">{{ turn.sections[section.key] }}</div>
-      </div>
-
-      <!-- 等用户操作的三个面板 -->
-      <RouteAskPanel
-        v-if="turn.pending?.kind === 'route'"
-        :ask="turn.pending"
-        @pick="(id) => tripStore.pickRouteOption(turn, id)"
-      />
-      <PlaceAskPanel
-        v-else-if="turn.pending?.kind === 'place'"
-        :ask="turn.pending"
-        @pick="(place) => tripStore.pickPlaceOption(turn, place)"
-      />
-      <SpotsAskPanel
-        v-else-if="turn.pending?.kind === 'spots'"
-        :ask="turn.pending"
-        @submit="(removed, added) => tripStore.submitSpots(turn, removed, added)"
-      />
-
-      <!-- 跑完后的补充说明（比如「要不要生成一张图」） -->
-      <div v-if="turn.closingNote" class="turn-note">
-        {{ turn.closingNote }}
-      </div>
-
-      <!-- AI 生成的图（路线示意图 / 行程海报） -->
-      <div v-if="turn.imageIds.length" class="turn-images">
-        <GeneratedImage v-for="id in turn.imageIds" :key="id" :image-id="id" />
-      </div>
-
-      <!-- 流式结束后什么都没有（比如模型空回复） -->
-      <div
-        v-if="!turn.streaming && !visibleSections.length && !turn.pending && !turn.error"
-        class="turn-empty"
-      >
-        这次没有产出内容，换个说法再试
+        <!-- 停下来等你拍板 -->
+        <AskPanel v-if="turn.pending" :ask="turn.pending" @answer="answer" />
       </div>
     </div>
 
@@ -160,7 +108,7 @@ const progressText = computed(() => {
   margin-bottom: var(--s-8);
 }
 
-/* ---------- 用户提问 ---------- */
+/* ---------- 消息 ---------- */
 .msg {
   display: flex;
   gap: var(--s-4);
@@ -215,19 +163,11 @@ const progressText = computed(() => {
   word-break: break-word;
 }
 
-/* 用户消息里的图片 */
 .msg-images {
   display: flex;
   gap: var(--s-2);
   flex-wrap: wrap;
   margin-bottom: var(--s-1);
-}
-
-/* AI 生成的图（路线示意图 / 行程海报） */
-.msg-generated {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-3);
 }
 
 .msg-bubble-plain {
@@ -275,135 +215,84 @@ const progressText = computed(() => {
   }
 }
 
-/* ---------- 轮次头部 ---------- */
-.turn-body {
-  padding-left: 44px;
+/* ---------- 工具痕迹 ---------- */
+.trace {
+  margin-top: var(--s-2);
 }
 
-.turn-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  margin-bottom: var(--s-3);
-}
-
-.kind-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: var(--f-xs);
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-}
-
-.kind-badge--route {
-  background: var(--c-brand-soft);
-  color: var(--c-brand-deep);
-}
-
-.kind-badge--travel {
-  background: var(--c-warn-soft);
-  color: var(--c-warn);
-}
-
-.turn-phase {
-  font-size: var(--f-xs);
-  color: var(--c-text-3);
-}
-
-.turn-progress {
-  font-size: var(--f-xs);
-  color: var(--c-text-3);
-}
-
-/* ---------- 段落卡片 ---------- */
-.section-card {
-  border: 1px solid var(--c-line);
-  border-radius: var(--r-lg);
-  background: var(--c-bg);
-  margin-bottom: var(--s-3);
-  overflow: hidden;
-  transition: border-color var(--t-normal) var(--ease-soft);
-}
-
-.section-card--active {
-  border-color: var(--c-line-strong);
-}
-
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 9px 14px;
-  background: var(--c-bg-soft);
-  border-bottom: 1px solid var(--c-line);
-}
-
-.section-title {
-  font-size: var(--f-sm);
-  font-weight: 650;
-  color: var(--c-text-2);
-}
-
-.section-state {
-  font-size: var(--f-xs);
+.trace-toggle {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-}
-
-.section-state--doing {
+  padding: 4px 10px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-pill);
+  background: var(--c-bg-soft);
   color: var(--c-text-3);
+  font-size: var(--f-xs);
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.section-state--done {
+.trace-toggle:hover {
+  color: var(--c-text-2);
+  border-color: var(--c-line-strong);
+}
+
+.trace-caret {
+  font-size: 9px;
+}
+
+.trace-list {
+  margin-top: var(--s-2);
+  border-left: 2px solid var(--c-line);
+  padding-left: var(--s-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.trace-item {
+  font-size: var(--f-xs);
+}
+
+.trace-name {
+  color: var(--c-text-2);
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.trace-state {
   color: var(--c-brand);
 }
 
-.mini-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--c-brand);
-  animation: bounce 1.2s infinite;
+.trace-state--doing {
+  color: var(--c-text-3);
 }
 
-.section-body {
-  padding: 12px 14px;
-  font-size: var(--f-base);
-  line-height: var(--lh-relaxed);
-  color: var(--c-text-2);
+.trace-args {
+  color: var(--c-text-3);
+  font-family: var(--f-mono, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.trace-result {
+  margin-top: 2px;
+  color: var(--c-text-3);
+  line-height: var(--lh-normal);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-/* 跑完后的补充说明 */
-.turn-note {
-  margin-top: var(--s-2);
-  padding: 10px 14px;
-  border-radius: var(--r-md);
-  background: var(--c-bg-soft);
-  font-size: var(--f-sm);
-  line-height: var(--lh-normal);
-  color: var(--c-text-2);
-}
-
-/* 生成的图 */
-.turn-images {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-3);
-  margin-top: var(--s-3);
-}
-
-/* ---------- 空/错误 ---------- */
-.turn-empty {
-  padding: var(--s-3) 0;
-  font-size: var(--f-sm);
-  color: var(--c-text-3);
-}
-
+/* ---------- 错误 ---------- */
 .turn-error {
   margin-left: 44px;
   padding: 8px 12px;
@@ -419,5 +308,3 @@ const progressText = computed(() => {
   background: var(--c-line);
 }
 </style>
-
-

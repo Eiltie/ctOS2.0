@@ -5,29 +5,15 @@
  *   左边一列出行记录（GET /trip/list，和对话的会话列表是两套数据）
  *   右边一列对话，由若干个 TripTurn 组成
  *
- * 每一轮的形态（CHAT / ROUTE / TRAVEL）由事件决定，不由用户选。
+ * 每一轮没有固定形态——Agent 自己决定查什么、说什么。
  * 具体的翻译逻辑在 events.ts，这里只负责「发请求 → 收事件 → 更新列表」。
  */
 import { computed, reactive } from 'vue'
 import type { TripEvent, TripSummary } from '@/shared/types/api'
 import type { StreamHandlers } from '@/shared/api/stream'
 import { createImageQueue } from '@/shared/lib/imageQueue'
-import {
-  askTrip,
-  choosePlace,
-  chooseRoute,
-  chooseSpots,
-  deleteTrip as apiDeleteTrip,
-  deleteTrips as apiDeleteTrips,
-  getTrip,
-  listTrips,
-} from './api'
-import {
-  createEventApplier,
-  createTurn,
-  turnFromHistory,
-  type TripTurn,
-} from './events'
+import { askTrip, deleteTrip as apiDeleteTrip, deleteTrips as apiDeleteTrips, getTrip, listTrips, resumeTrip } from './api'
+import { createEventApplier, createTurn, turnFromHistory, type TripTurn } from './events'
 
 interface State {
   /** 左侧的记录列表 */
@@ -112,7 +98,6 @@ async function openTrip(tripId: number) {
     state.turns = (detail.turns ?? []).map((t) =>
       reactive(
         turnFromHistory({
-          kind: t.turn_kind,
           query: t.user_query,
           aiOutput: t.ai_output,
         }),
@@ -152,29 +137,21 @@ async function removeTrips(ids: number[]) {
 /**
  * 通用的「跑一次流」。
  *
- * 四个接口（chat / route/choose / route/place / guide/spots）的事件格式一致，
+ * 两个接口（chat / resume）的事件格式一致，
  * 只有请求体和「要不要新建一轮」不同，所以共用这一个函数。
- *
- * @param start 发起请求的函数，接收 handlers
- * @param turn  这一轮对应的 TripTurn（续流时用同一轮）
  */
-function runStream(
-  start: (handlers: StreamHandlers) => () => void,
-  turn: TripTurn,
-) {
+function runStream(start: (handlers: StreamHandlers) => () => void, turn: TripTurn) {
   state.running = true
   state.error = ''
 
-  // 每一轮有自己的 applier（内部记着各段的 StreamText）
   const applier = createEventApplier(turn)
 
   abort = start({
     onEvent: (event) => {
       applier.apply(event as TripEvent)
 
-      // 关键：后端每次落库都会在 CHAT / SAVED / ASK_PLACE 事件里带回 chat_id。
-      // 必须同步到 currentTripId，否则下一轮会当成「新会话」，
-      // 结果就是同一个会话里的每句话都变成一条独立记录。
+      // 后端落库后会带回 chat_id。必须同步到 currentTripId，
+      // 否则下一轮会当成「新会话」，同一个会话里每句话都变成独立记录。
       if (turn.savedChatId !== null && turn.savedChatId !== state.currentTripId) {
         state.currentTripId = turn.savedChatId
       }
@@ -183,7 +160,6 @@ function runStream(
     onDone: () => {
       applier.finish()
 
-      // 再同步一次：有些路径只发 SAVED，或者 applier.finish 里才定下来
       if (turn.savedChatId !== null) {
         state.currentTripId = turn.savedChatId
       }
@@ -203,6 +179,28 @@ function runStream(
   })
 }
 
+/**
+ * 拼给后端的历史。
+ *
+ * 关键：要把**模型说过的话**也带上。
+ * 只带用户的话，模型就看不出上一轮自己推荐过什么——
+ * 用户说「回头我准备一下」时，它接不上那趟行程。
+ *
+ * 格式用 (角色, 文字) 二元组，后端 build_messages 认这个。
+ */
+function buildHistory(excludeLast: boolean): (string | [string, string])[] {
+  const turns = excludeLast ? state.turns.slice(0, -1) : state.turns
+  const history: [string, string][] = []
+
+  for (const turn of turns) {
+    if (turn.query) history.push(['user', turn.query])
+    // 只有真正说完、拿到 thread_id 的那一轮才算"AI 说过"
+    if (turn.reply && !turn.pending) history.push(['ai', turn.reply])
+  }
+
+  return history
+}
+
 /** 发一句话给智能出行 */
 function ask(query: string) {
   const content = query.trim()
@@ -218,14 +216,9 @@ function ask(query: string) {
   const turn = reactive(createTurn(finalQuery, imageIds))
   state.turns.push(turn)
 
-  // 图片已经交给这一轮了，清空待发区
   images.clear()
 
-  // history：之前每一轮的用户原话（后端用它理解「改成 8 点」这类追问）
-  const history = state.turns
-    .slice(0, -1)
-    .map((t) => t.query)
-    .filter(Boolean)
+  const history = buildHistory(true)
 
   runStream(
     (handlers) =>
@@ -242,37 +235,30 @@ function ask(query: string) {
   )
 }
 
-/** 路线：用户选了方案 */
-function pickRouteOption(turn: TripTurn, choiceId: string) {
-  if (!turn.pending || turn.pending.kind !== 'route') return
-  const threadId = turn.pending.threadId
+/**
+ * 用户回答了 Agent 的问题，接着跑。
+ *
+ * answer 可以是点的那一项，也可以是用户自己打的字。
+ */
+function answerQuestion(turn: TripTurn, answer: string) {
+  if (!turn.pending) return
 
-  // 面板收起来，继续跑
+  const threadId = turn.pending.threadId || turn.threadId
+  if (!threadId) return
+
+  // 卡片收起来，把用户的选择记到这一轮里（历史回放时能看到问了什么）
+  const question = turn.pending.question
   turn.pending = null
+  turn.reply = `${turn.reply}\n\n（问：${question} → 答：${answer}）`.trim()
 
   runStream(
     (handlers) =>
-      chooseRoute({ threadId, choiceId, chatId: state.currentTripId }, handlers),
+      resumeTrip(
+        { threadId, answer, chatId: state.currentTripId },
+        handlers,
+      ),
     turn,
   )
-}
-
-/** 地点有歧义：用户挑了一个 */
-function pickPlaceOption(turn: TripTurn, place: string) {
-  if (!turn.pending || turn.pending.kind !== 'place') return
-  const threadId = turn.pending.threadId
-  turn.pending = null
-
-  runStream((handlers) => choosePlace({ threadId, place }, handlers), turn)
-}
-
-/** 攻略：用户勾完景点 */
-function submitSpots(turn: TripTurn, removed: string[], added: string) {
-  if (!turn.pending || turn.pending.kind !== 'spots') return
-  const threadId = turn.pending.threadId
-  turn.pending = null
-
-  runStream((handlers) => chooseSpots({ threadId, removed, added }, handlers), turn)
 }
 
 /** 停止：把当前这一轮的流掐掉 */
@@ -292,11 +278,8 @@ function stop() {
   if (last?.streaming) {
     last.streaming = false
     last.phase = ''
-    for (const s of last.sectionStates) {
-      if (s.streaming) {
-        s.streaming = false
-        s.done = true
-      }
+    for (const tool of last.tools) {
+      tool.done = true
     }
   }
 }
@@ -305,10 +288,8 @@ function stop() {
 
 const hasTurns = computed(() => state.turns.length > 0)
 
-/** 当前有没有在等用户操作（有的话输入框要提示） */
-const waitingForUser = computed(() =>
-  state.turns.some((t) => t.pending !== null),
-)
+/** 当前有没有在等用户拍板（有的话输入框要提示） */
+const waitingForUser = computed(() => state.turns.some((t) => t.pending !== null))
 
 export const tripStore = {
   state,
@@ -325,8 +306,6 @@ export const tripStore = {
   removeTrips,
 
   ask,
-  pickRouteOption,
-  pickPlaceOption,
-  submitSpots,
+  answerQuestion,
   stop,
 }

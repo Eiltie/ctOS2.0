@@ -23,6 +23,11 @@ AMAP_KEY = os.getenv("AMAP_KEY")
 
 AMAP_GEOCODE_URL = "https://restapi.amap.com/v3/geocode/geo"
 
+# 兴趣点搜索。地理编码查不到"景区本体"时用它兜底：
+# 高德的地理编码库里，有些名字只收录了它的附属点（比如"青秀山"只有"青秀山(地铁站)"），
+# 真景区得用 POI 搜索才找得到。
+AMAP_PLACE_URL = "https://restapi.amap.com/v3/place/text"
+
 AMAP_DRIVE_URL = "https://restapi.amap.com/v5/direction/driving"
 AMAP_BUS_URL = "https://restapi.amap.com/v5/direction/transit/integrated"
 AMAP_WALK_URL = "https://restapi.amap.com/v5/direction/walking"
@@ -180,6 +185,101 @@ def _to_place(name, place, wanted_city):
     }
 
 
+def _place_score(place_name, place):
+    """给一个候选地点打分，分高的优先。
+
+    为什么需要这个：
+        高德对"青秀山"会同时返回"青秀山"和"青秀山(地铁站)"，
+        而且地铁站常常排在前面。取第一个就会出现
+        "从南宁东站到青秀山"算出 19 分钟——那是到地铁站的时间，
+        用户要的是景区。
+
+    打分规则（分高的赢）：
+        - 级别是站点类（地铁站、公交站）扣分——用户说"青秀山"指的是景区
+        - 地址里带括号后缀（"XX(地铁站)"）扣分
+        - 正式地址以用户输入开头，加分
+    """
+    score = 0
+
+    formatted = (_text(place.get("formatted_address"))
+                 or _text(place.get("district"))
+                 or "")
+    level = _text(place.get("level"))
+
+    # 高德对"青秀山(地铁站)"给的 level 是"公交地铁站点"，不是"地铁站"
+    if "地铁" in level or "公交" in level or "站" in level:
+        score -= 4
+
+    if "(" in formatted or "（" in formatted:
+        score -= 2
+
+    if place_name and formatted.startswith(place_name):
+        score += 1
+
+    return score
+
+
+def _looks_like_attachment(address):
+    """这个地理编码结果是不是"某东西的附属点"（地铁站、停车场、某号门）。
+
+    高德给的地址像下面这样就是：
+        广西壮族自治区南宁市青秀区青秀山(地铁站)
+        广东省深圳市南山区深圳湾公园(2号门)
+    """
+    address = address or ""
+    return "(" in address or "（" in address
+
+
+def search_place_poi(place_name, city=""):
+    """用兴趣点搜索找一个真实地点，返回地点字典；查不到返回 None。
+
+    和 find_place 的区别：find_place 走地理编码，快速但有时只给附属点；
+    这里走 POI 搜索，能拿到景区、公园、动物园这类主体。
+    """
+    if not place_name or not AMAP_KEY:
+        return None
+
+    response = _get_json(AMAP_PLACE_URL, {
+        "keywords": place_name,
+        "city": city or "",
+        "citylimit": "true" if city else "false",
+        "offset": 10,
+        "page": 1,
+        "key": AMAP_KEY,
+    })
+
+    if response.get("status") != "1":
+        return None
+
+    for poi in response.get("pois") or []:
+        location = _text(poi.get("location"))
+        if not location:
+            continue
+
+        name = _text(poi.get("name"))
+        district = _text(poi.get("adname"))
+        address = _text(poi.get("address")) or district
+
+        # 名字带括号的（"青秀山地铁站"这种）跳过，要的是本体
+        if "站" in name and place_name not in name:
+            continue
+
+        return {
+            "name": place_name,
+            "address": f"{_text(poi.get('cityname'))}{district}{address}",
+            "location": location,
+            "city": _text(poi.get("cityname")),
+            "province": _text(poi.get("pname")),
+            "adcode": _text(poi.get("adcode")),
+            "level": _text(poi.get("typecode")),
+            "too_vague": False,
+            "different_city": bool(city and not _city_matches(
+                _text(poi.get("cityname")) or district, city)),
+        }
+
+    return None
+
+
 def find_place_candidates(place_name, city="", limit=3):
     """列出几个可能的地点，给用户挑。
 
@@ -246,6 +346,9 @@ def find_place(place_name, city="", allow_nationwide=False):
 
         places = response.get("geocodes") or []
 
+        # 先把这一批都整理出来，再按分数挑最好的那个，
+        # 不要拿到第一个就返回（第一个常常是地铁站这类附属点）
+        candidates = []
         for place in places:
             location = _text(place.get("location"))
             if not location:
@@ -258,17 +361,36 @@ def find_place(place_name, city="", allow_nationwide=False):
             if city and try_city and result["different_city"]:
                 continue
 
-            # 「北京故宫」高德会解析成整个北京市，太笼统。
-            # 去掉城市前缀再查一次，拿更具体的地点。
-            if result["too_vague"]:
-                shorter = drop_city_prefix(place_name, city)
-                if shorter and shorter != place_name:
-                    better = find_place(shorter, city, allow_nationwide=False)
-                    if better is not None and not better["too_vague"]:
-                        better["asked_name"] = place_name
-                        return better
+            result["_score"] = _place_score(place_name, place)
+            candidates.append(result)
 
-            return result
+        if not candidates:
+            continue
+
+        # 分高的优先；同分保持高德原来的顺序
+        candidates.sort(key=lambda item: item["_score"], reverse=True)
+        result = candidates[0]
+        result.pop("_score", None)
+
+        # 只匹配到附属点（"青秀山"匹配成"青秀山(地铁站)"）时，
+        # 用 POI 搜索再找一次本体。用户说去青秀山是去景区，不是去地铁站。
+        if _looks_like_attachment(result.get("address")):
+            poi = search_place_poi(place_name, try_city)
+            if poi is not None:
+                poi["asked_name"] = place_name
+                return poi
+
+        # 「北京故宫」高德会解析成整个北京市，太笼统。
+        # 去掉城市前缀再查一次，拿更具体的地点。
+        if result["too_vague"]:
+            shorter = drop_city_prefix(place_name, city)
+            if shorter and shorter != place_name:
+                better = find_place(shorter, city, allow_nationwide=False)
+                if better is not None and not better["too_vague"]:
+                    better["asked_name"] = place_name
+                    return better
+
+        return result
 
     return None
 
@@ -526,21 +648,22 @@ def get_bike_choice(start_point, end_point):
 # ---------- 给模型用的单段路线工具（返回文字）
 
 def _geocode(address: str, city: str) -> tuple[str, str]:
-    """地名转经纬度，返回（经纬度, 完整地址）；查不到抛 ValueError。"""
-    # 高德的路径规划只认经纬度，所以得先转一次。
-    # 这三个参数（address、city、key）都得给，少一个就查不了
-    r = httpx.get(AMAP_GEOCODE_URL, timeout=15, params={
-        "address": address, "city": city, "key": AMAP_KEY,
-    }).json()
-    geocodes = r.get("geocodes") or []
-    if r.get("status") != "1" or not geocodes:
+    """地名转经纬度，返回（经纬度, 完整地址）；查不到抛 ValueError。
+
+    走 find_place，不走裸的地理编码接口：
+    find_place 会在一堆候选里挑最像本体的那个，
+    还能在只匹配到附属点（"青秀山(地铁站)"）时用 POI 搜索找回景区。
+    """
+    found = find_place(address, city)
+
+    if found is None:
         raise ValueError(
-            f"查询「{address}」没能拿到结果（{r.get('info') or '无匹配结果'}）。"
+            f"查询「{address}」没能拿到结果。"
             f"请先换个更具体的名字重试一次；如果还是同样的错误，"
             f"说明地图服务暂时不可用，不要再试了，直接按常识估算并标注（估算）。"
         )
-    g = geocodes[0]
-    return g["location"], g.get("formatted_address", "")
+
+    return found["location"], found.get("address") or ""
 
 
 # @tool 同上。mode 默认开车，不传就是驾车

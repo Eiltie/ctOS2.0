@@ -1,14 +1,11 @@
 /**
  * 智能出行的接口调用。
  *
- * 四个流式接口 + 会话管理：
- *   POST /trip/chat            唯一入口（Agent 自己判断走哪条路）
- *   POST /trip/route/choose    路线停在选方案 → 用户选完继续
- *   POST /trip/route/place     地点有歧义 → 用户挑完继续
- *   POST /guide/spots          攻略停在勾景点 → 用户勾完继续
+ * 两个流式接口：
+ *   POST /trip/chat            唯一入口（Agent 自己判断该干什么）
+ *   POST /trip/resume          Agent 停下来等人拍板，用户答完接着跑
  *
- * 四个接口的事件格式完全一致（都是 SSE + kind 字段），
- * 所以这里只需要包一层 streamRequest，不同点只在请求体。
+ * 这两个接口的事件格式完全一致（都是 SSE + kind 字段）。
  */
 import { http } from '@/shared/api/http'
 import { streamRequest, type StreamHandlers } from '@/shared/api/stream'
@@ -45,7 +42,8 @@ export function deleteTrips(ids: number[]): Promise<{ deleted: number }> {
 export function askTrip(
   input: {
     query: string
-    history: string[]
+    /** 历史：既可以是用户说的话，也可以是 (角色, 文字) 二元组 */
+    history: (string | [string, string])[]
     chatId: number | null
     imageIds: number[]
   },
@@ -62,42 +60,20 @@ export function askTrip(
   return streamRequest('/trip/chat', body, 'sse', handlers)
 }
 
-/** 路线停住等用户选方案 → 选完继续把对比、推荐、提醒写完 */
-export function chooseRoute(
-  input: { threadId: string; choiceId: string; chatId: number | null },
+/**
+ * Agent 停在 ask_user 等人回答，用户给了答案，接着跑。
+ *
+ * answer 可以是用户点的那一项，也可以是用户自己打的字。
+ */
+export function resumeTrip(
+  input: { threadId: string; answer: string; chatId: number | null },
   handlers: StreamHandlers,
 ): () => void {
   const body: Record<string, unknown> = {
     thread_id: input.threadId,
-    choice_id: input.choiceId,
+    answer: input.answer,
   }
   if (input.chatId !== null) body.chat_id = input.chatId
 
-  return streamRequest('/trip/route/choose', body, 'sse', handlers)
-}
-
-/** 地名认不准 → 用户从候选里挑一个，从原来的需求接着查 */
-export function choosePlace(
-  input: { threadId: string; place: string },
-  handlers: StreamHandlers,
-): () => void {
-  return streamRequest(
-    '/trip/route/place',
-    { thread_id: input.threadId, place: input.place },
-    'sse',
-    handlers,
-  )
-}
-
-/** 攻略停在勾景点 → 用户勾完继续排行程、写游玩建议 */
-export function chooseSpots(
-  input: { threadId: string; removed: string[]; added: string },
-  handlers: StreamHandlers,
-): () => void {
-  return streamRequest(
-    '/guide/spots',
-    { thread_id: input.threadId, removed: input.removed, added: input.added },
-    'sse',
-    handlers,
-  )
+  return streamRequest('/trip/resume', body, 'sse', handlers)
 }
