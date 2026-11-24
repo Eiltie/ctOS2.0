@@ -17,6 +17,11 @@
 
 import uuid
 
+# 最多记多少条暂停现场。用户打断了不回答的话，那条记录不会有人来清，
+# 加个上限防止长跑之后越积越多。超出就丢最旧的——丢掉的那条只是
+# 前端刷新后恢复不了卡片，用户重新问一遍即可，不影响正常流程。
+MAX_PENDING = 200
+
 # 暂停现场里存最近一次中断的内容，键是线程号。
 # 进程重启就丢——但检查点文件还在，用户重新点一次选择就够了。
 _pending: dict[str, dict] = {}
@@ -39,6 +44,10 @@ def tenant_of_thread(thread_id: str) -> str:
 
 def remember_interrupt(thread_id: str, payload: dict) -> None:
     """记下这次暂停问的是什么，恢复时要用。"""
+    if len(_pending) >= MAX_PENDING:
+        # dict 保持插入顺序，pop 第一个就是最旧的
+        _pending.pop(next(iter(_pending)), None)
+
     _pending[thread_id] = payload or {}
 
 

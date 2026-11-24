@@ -1,7 +1,11 @@
-"""智能出行路由：唯一的入口 /trip/chat，加上路线选择、地点选择、会话管理。
+"""智能出行路由：唯一入口 /trip/chat、暂停恢复 /trip/resume、会话管理。
 
-出行只有一个入口：用户说一句话，Agent 判断该自己答、走路线、还是做攻略。
-路线和攻略都是它内部的能力，用户不需要（也没法）选。
+出行只有一个入口：用户说一句话，Agent 自己决定查什么、说什么。
+路线和攻略都是它内部的工具，用户不需要（也没法）选。
+
+以前的 /trip/route/choose、/trip/route/place 已经删掉：
+那两个接口对着旧的路线子图（选方案、挑地点），
+现在路线走 get_directions 工具，暂停走通用的 /trip/resume。
 """
 
 from typing import Any
@@ -14,7 +18,6 @@ from api.deps import resolve_images, sse_headers, tenant_of
 from modules.trip.sse import stream_from_thread
 from databases.modules.db_trip import delete_trip, delete_trips, get_trip, list_trips
 from modules.chat.sessions import build_user_message
-from modules.trip.route.stream import resume_with_place, route_choose_stream
 from modules.trip.stream import trip_stream
 from modules.trip.resume import pending_question, resume_service
 from modules.trip.session import tenant_of_thread
@@ -37,19 +40,6 @@ class TripRequest(BaseModel):
     chat_id: int | None = None
     # 本轮的图片，和 /chat 一样先上传拿 id
     image_ids: list[int] = []
-
-
-class RouteChoiceRequest(BaseModel):
-    """路线决策暂停后，用户点了哪个方案。"""
-    thread_id: str
-    choice_id: str
-    chat_id: int | None = None
-
-
-class PlaceChoiceRequest(BaseModel):
-    """地点没认准、用户从候选里挑了一个。"""
-    thread_id: str
-    place: str
 
 
 class ResumeRequest(BaseModel):
@@ -135,47 +125,6 @@ async def trip_chat(req: TripRequest, authorization: str | None = Header(default
             "X-Accel-Buffering": "no",
         },
     )
-
-
-@router.post("/route/choose")
-async def trip_route_choose(
-    req: RouteChoiceRequest,
-    authorization: str | None = Header(default=None),
-):
-    """路线决策暂停后，用户选完方案，继续把对比、推荐、提醒写完。"""
-    tenant_id = tenant_of(authorization)
-
-    return StreamingResponse(
-        route_choose_stream(
-            req.thread_id,
-            req.choice_id,
-            chat_id=req.chat_id,
-            tenant_id=tenant_id,
-        ),
-        media_type="text/event-stream",
-        headers=sse_headers(),
-    )
-
-
-@router.post("/route/place")
-async def trip_route_place(
-    req: PlaceChoiceRequest,
-    authorization: str | None = Header(default=None),
-):
-    """地点没认准、用户从候选里挑了一个之后，从原来那份需求接着查。
-
-    和 /trip/chat 的区别：不重新解析、不重新判断。
-    用户点的就是哪个地点，就用哪个地点继续。
-    """
-    tenant_id = tenant_of(authorization)
-
-    async def gen():
-        async for event in stream_from_thread(
-            resume_with_place(req.thread_id, req.place, tenant_id=tenant_id)
-        ):
-            yield event
-
-    return StreamingResponse(gen(), media_type="text/event-stream", headers=sse_headers())
 
 
 @router.get("/list")

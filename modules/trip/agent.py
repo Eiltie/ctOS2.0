@@ -2,40 +2,23 @@
 
 这一层只做三件事：
     1. 装消息、给这一轮一个线程号（暂停恢复靠它认人）
-    2. 把图跑出来的东西翻译成前端认识的事件
-    3. 认出"图停在等人回答"这件事，把它报给前端
+    2. 借 events.translate_stream 把图的事件翻译成前端认识的格式
+    3. 说完了就存库
 
 没有分派逻辑。"该干什么"全在图里。
 """
 
-from datetime import date
-
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from databases.modules.db_trip import save_trip_turn
 from modules.trip.create_graph import agent_graph
+from modules.trip.events import translate_stream
 from modules.trip.session import (
-    extract_interrupt,
     forget_interrupt,
     new_thread_id,
     remember_interrupt,
 )
 from modules.trip.sse import sse
-
-# 单个工具返回给前端展示的字符上限，防止一个长搜索结果把消息撑爆
-TOOL_OUTPUT_PREVIEW = 400
-
-# make_guide 返回的就是成品攻略，不该整段塞进"工具结果"，
-# 否则用户会看到攻略两遍（一遍在工具结果里，一遍在正文里）
-TOOL_RESULT_HIDDEN = {"make_guide"}
-
-# 工具名 -> 给用户看的进度话。不在表里的工具就不发进度
-TOOL_PROGRESS_TEXT = {
-    "search_spots": "正在搜景点…",
-    "get_weather_data": "正在查天气…",
-    "get_directions": "正在查路线…",
-    "make_guide": "正在排攻略…",
-}
 
 
 def build_messages(query, history, user_content=None):
@@ -64,16 +47,6 @@ def build_messages(query, history, user_content=None):
     return messages
 
 
-def tool_preview(text):
-    """把一个工具结果压成前端能展示的一小段。"""
-    text = " ".join(str(text or "").split())
-
-    if len(text) <= TOOL_OUTPUT_PREVIEW:
-        return text
-
-    return text[:TOOL_OUTPUT_PREVIEW] + "…"
-
-
 def save_turn(query, text, chat_id, tenant_id):
     """存一轮，失败只打印——存库不该拖垮已经生成的结果。
 
@@ -97,104 +70,42 @@ def run_trip_service(query, history, chat_id=None, tenant_id=None, user_content=
     """跑这一轮，逐条 yield SSE。同步生成器，由 stream.py 包起来放进工作线程。
 
     发出去的事件：
-        TOOL      模型要调工具了（name + 参数摘要 + 进度话）
-        TOOL_OK   工具回来了（结果摘要）
+        TOOL      模型要调工具了
+        TOOL_OK   工具回来了
         TOKEN     模型说的正文，逐字推
-        ASK       图停在等人回答了（question + options），前端该弹卡片
+        ASK       图停在等人回答了，前端该弹卡片
         DONE      这一轮结束，带完整正文和 thread_id
         ERROR     出错
     """
     messages = build_messages(query, history, user_content)
 
-    # 这一轮的线程号。做攻略时如果要暂停，恢复接口靠它找回现场
+    # 这一轮的线程号。中途要停下来问人时，恢复接口靠它找回现场
     thread_id = new_thread_id(tenant_id)
 
-    full_text = []
-    asked = None
+    chunks = agent_graph.stream(
+        {"messages": messages, "round_count": 0},
+        {"configurable": {"thread_id": thread_id}},
+        stream_mode=["updates", "messages"],
+    )
+
+    state = {"text": "", "asked": None}
 
     try:
-        for mode, payload in agent_graph.stream(
-            {"messages": messages, "round_count": 0},
-            {"configurable": {"thread_id": thread_id}},
-            stream_mode=["updates", "messages"],
-        ):
-            if mode == "messages":
-                chunk, meta = payload
-
-                # 只要模型写出来的正文；工具调用时产生的那部分不算正文
-                if not isinstance(chunk, AIMessageChunk):
-                    continue
-                if getattr(chunk, "tool_call_chunks", None):
-                    continue
-                if not chunk.content:
-                    continue
-
-                full_text.append(chunk.content)
-                yield sse({"kind": "TOKEN", "text": chunk.content})
-                continue
-
-            # 图停在半路等人回答
-            interrupt_info = extract_interrupt(payload)
-
-            if interrupt_info is not None:
-                asked = interrupt_info
-                remember_interrupt(thread_id, interrupt_info)
-                yield sse({
-                    "kind": "ASK",
-                    "thread_id": thread_id,
-                    "question": interrupt_info.get("question", ""),
-                    "options": interrupt_info.get("options") or [],
-                })
-                continue
-
-            for node_name, update in payload.items():
-                if node_name == "__interrupt__":
-                    # 中断已经在上面的 extract_interrupt 里处理过了
-                    continue
-
-                if not isinstance(update, dict):
-                    continue
-
-                if node_name == "agent":
-                    for message in update.get("messages") or []:
-                        for call in getattr(message, "tool_calls", None) or []:
-                            name = call.get("name") or ""
-                            yield sse({
-                                "kind": "TOOL",
-                                "name": name,
-                                "args": tool_preview(call.get("args")),
-                                "text": TOOL_PROGRESS_TEXT.get(name, f"正在{name}…"),
-                            })
-                    continue
-
-                if node_name == "tools":
-                    for message in update.get("messages") or []:
-                        if not isinstance(message, ToolMessage):
-                            continue
-                        name = message.name or ""
-                        yield sse({
-                            "kind": "TOOL_OK",
-                            "name": name,
-                            "result": "" if name in TOOL_RESULT_HIDDEN
-                                      else tool_preview(message.content),
-                        })
-
+        yield from translate_stream(chunks, thread_id, state)
     except Exception as e:
         forget_interrupt(thread_id)
         yield sse({"kind": "ERROR", "message": f"这次没跑通：{e}"})
         return
 
-    text = "".join(full_text).strip()
-
-    if asked is not None:
-        # 停在等人回答，这一轮没有"说完"，不发 DONE。
-        # 前端看到 ASK 就该弹卡片，等用户选完之后打恢复接口。
+    if state["asked"] is not None:
+        # 停在等人回答：这一轮没有"说完"，不发 DONE。
+        # 前端看到 ASK 就弹卡片，用户答完打恢复接口接着跑。
+        remember_interrupt(thread_id, state["asked"])
         return
 
     forget_interrupt(thread_id)
 
-    if not text:
-        text = "这句我没处理明白。你可以说得具体一点，比如想去哪、要查什么。"
+    text = state["text"] or "这句我没处理明白。你可以说得具体一点，比如想去哪、要查什么。"
 
     saved_chat_id = save_turn(query, text, chat_id, tenant_id)
 
