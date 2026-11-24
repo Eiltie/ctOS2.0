@@ -1,12 +1,9 @@
-"""高德地图：地名查坐标、四种出行方式的路线、给模型用的单段路线工具。
+"""高德地图：把地名换成坐标，查两个地方之间的路线。
 
-只负责查数据，把高德的返回整理成字典或文字。哪条更值得推荐、给用户看什么结论，
-是业务层的事，在 modules/trip/route/decide.py。这里不调模型，
-查不到返回空列表或 None，不抛异常。
+只负责查数据、整理成给模型看的文字。哪里值得推荐、怎么说给用户，
+是 Agent 自己的事，这里不调模型。查不到返回说明文字，不抛异常。
 
-两套接口并存，别混用。v5 是本文件主体，一次请求就能拿到距离、耗时、费用、路况，
-返回结构化字典给方案对比用；v3 是文件末尾的 get_directions，单段路线的文字版，
-包成 @tool 给模型调。
+对外只暴露一个东西：get_directions（@tool）。
 """
 
 import os
@@ -28,48 +25,14 @@ AMAP_GEOCODE_URL = "https://restapi.amap.com/v3/geocode/geo"
 # 真景区得用 POI 搜索才找得到。
 AMAP_PLACE_URL = "https://restapi.amap.com/v3/place/text"
 
-AMAP_DRIVE_URL = "https://restapi.amap.com/v5/direction/driving"
-AMAP_BUS_URL = "https://restapi.amap.com/v5/direction/transit/integrated"
-AMAP_WALK_URL = "https://restapi.amap.com/v5/direction/walking"
-AMAP_BIKE_URL = "https://restapi.amap.com/v5/direction/bicycling"
-
 # v3 的路线接口（只给 get_directions 用）
 AMAP_DIRECTION_URL = {
     "driving": "https://restapi.amap.com/v3/direction/driving",
     "walking": "https://restapi.amap.com/v3/direction/walking",
 }
 
-# 每种方式最多留几条候选，太多用户选不过来
-MAX_DRIVE_CHOICES = 2
-MAX_BUS_CHOICES = 1
 
-# 驾车备选如果比最快那条远太多/慢太多，就不值得摆出来
-DRIVE_ALTERNATIVE_MAX_RATIO = 1.5
-
-# 这些级别太笼统，拿来做路线起点/终点很容易算错，交给用户再说具体一点。
-# "道路"不算：苏堤、中山路这类路名本身就可以当终点。
-VAGUE_LEVELS = {"村庄", "城市", "省份", "国家", "市", "省", "未知"}
-
-
-# ---------- 基础：候选的字段和单位换算
-
-def _empty_choice(mode, mode_name):
-    """建一个空的候选路线，避免每个查询函数都手写一遍全部字段。"""
-    return {
-        "mode": mode,                  # drive / bus / walk / bike
-        "mode_name": mode_name,        # 显示用的中文名
-        "distance_km": 0.0,            # 总距离
-        "minutes": 0,                  # 预计用时
-        "cost_yuan": 0.0,              # 预计费用
-        "walk_km": 0.0,                # 需要步行的距离
-        "transfer_count": 0,           # 换乘次数
-        "traffic_text": "",            # 当前路况
-        "detail": "",                  # 一句话补充
-        "lines": [],                   # 公交/地铁线路名
-        "tolls_yuan": 0.0,             # 过路费
-        "traffic_lights": 0,           # 红绿灯个数
-    }
-
+# ---------- 基础：取值和换算
 
 def _text(value):
     """高德有的字段会返回空列表，统一转成字符串，后面拼字符串才不会出错。"""
@@ -78,22 +41,10 @@ def _text(value):
     return ""
 
 
-def _meters_to_km(meters):
-    """米换成公里，保留一位小数。"""
-    return round(int(meters or 0) / 1000, 1)
 
 
-def _seconds_to_minutes(seconds):
-    """秒换成分钟，至少算 1 分钟。"""
-    seconds = int(seconds or 0)
-    if seconds <= 0:
-        return 0
-    return max(1, round(seconds / 60))
 
 
-def _money(value):
-    """金额统一保留一位小数。"""
-    return round(float(value or 0), 1)
 
 
 def _get_json(url, params):
@@ -185,6 +136,43 @@ def _to_place(name, place, wanted_city):
     }
 
 
+def _name_matches(place_name, address):
+    """用户说的名字，在高德返回的地址里找得到吗？
+
+    为什么要这个检查：
+        高德的模糊匹配很激进。用户说"不存在的地方xyz"，它不会说没找到，
+        而是返回一个真实存在的乡镇（比如"上林县西燕镇"），
+        然后算出 132 公里的路线——看起来有模有样，其实完全是错的地方。
+
+        判据：用户输入里的**汉字**，至少有一个出现在地址里。
+        整串都是字母数字（比如"xyz"）时，只能靠地址里有没有原串来判断。
+
+    例子：
+        "青秀山"  → "...青秀区青秀山(地铁站)"    有"青秀山" → 匹配
+        "南宁动物园" → "...西乡塘区南宁动物园"     有"南宁动物园" → 匹配
+        "不存在的地方xyz" → "...上林县西燕镇"     一个汉字都对不上 → 不匹配
+    """
+    if not place_name:
+        return False
+
+    address = address or ""
+
+    if place_name in address:
+        return True
+
+    # 逐字检查：用户输入里的汉字，有没有在地址里出现过
+    chinese = [ch for ch in place_name if "\u4e00" <= ch <= "\u9fff"]
+
+    if not chinese:
+        # 全是字母数字，只能靠整串匹配，前面已经试过了
+        return False
+
+    # 至少要有三分之一的字对得上，才算"说的是同一个地方附近"
+    hit = sum(1 for ch in chinese if ch in address)
+
+    return hit >= max(1, len(chinese) / 3)
+
+
 def _place_score(place_name, place):
     """给一个候选地点打分，分高的优先。
 
@@ -259,14 +247,19 @@ def search_place_poi(place_name, city=""):
         name = _text(poi.get("name"))
         district = _text(poi.get("adname"))
         address = _text(poi.get("address")) or district
+        full = f"{_text(poi.get('cityname'))}{district}{address}"
 
         # 名字带括号的（"青秀山地铁站"这种）跳过，要的是本体
         if "站" in name and place_name not in name:
             continue
 
+        # 和地理编码那边一个道理：搜出来的东西名字对不上就别用
+        if not _name_matches(place_name, full):
+            continue
+
         return {
             "name": place_name,
-            "address": f"{_text(poi.get('cityname'))}{district}{address}",
+            "address": full,
             "location": location,
             "city": _text(poi.get("cityname")),
             "province": _text(poi.get("pname")),
@@ -280,38 +273,6 @@ def search_place_poi(place_name, city=""):
     return None
 
 
-def find_place_candidates(place_name, city="", limit=3):
-    """列出几个可能的地点，给用户挑。
-
-    高德认不出或只认出城市时，与其反复追问，不如把候选摆出来。
-    """
-    if not place_name or not AMAP_KEY:
-        return []
-
-    response = _get_json(AMAP_GEOCODE_URL, {
-        "address": place_name,
-        "city": city or "",
-        "key": AMAP_KEY,
-    })
-
-    if response.get("status") != "1":
-        return []
-
-    found = []
-    for place in response.get("geocodes") or []:
-        location = _text(place.get("location"))
-        if not location:
-            continue
-
-        item = _to_place(place_name, place, city)
-        if item["different_city"]:
-            continue
-
-        found.append(item)
-        if len(found) >= limit:
-            break
-
-    return found
 
 
 def find_place(place_name, city="", allow_nationwide=False):
@@ -361,6 +322,11 @@ def find_place(place_name, city="", allow_nationwide=False):
             if city and try_city and result["different_city"]:
                 continue
 
+            # 名字对不上就丢掉：高德会把乱码名模糊匹配到某个真实的乡镇，
+            # 算出来的路线完全是另一个地方，比"查不到"更糟
+            if not _name_matches(place_name, result.get("address")):
+                continue
+
             result["_score"] = _place_score(place_name, place)
             candidates.append(result)
 
@@ -395,254 +361,10 @@ def find_place(place_name, city="", allow_nationwide=False):
     return None
 
 
-# ---------- 四种方式的候选路线
-
-def _traffic_text(steps):
-    """把一段段路况按距离汇总成一句话，例如"畅通 70%，拥堵 17%"。"""
-    total = 0
-    parts = {}
-
-    for step in steps:
-        for traffic_item in step.get("tmcs") or []:
-            distance = int(traffic_item.get("tmc_distance") or 0)
-            status = _text(traffic_item.get("tmc_status")) or "未知"
-            total += distance
-            parts[status] = parts.get(status, 0) + distance
-
-    if not total:
-        return "暂无路况"
-
-    pieces = []
-    for status, distance in sorted(parts.items(), key=lambda item: -item[1]):
-        if status == "未知":
-            continue
-        percent = round(distance * 100 / total)
-        if percent >= 5:
-            pieces.append(f"{status} {percent}%")
-
-    return "，".join(pieces) if pieces else "暂无路况"
 
 
-def _path_minutes(path):
-    """从一条路径里取用时。不同接口把用时放在不同位置，这里统一取。"""
-    cost = path.get("cost") or {}
-    seconds = cost.get("duration") or path.get("duration") or 0
-    return _seconds_to_minutes(seconds)
 
 
-def get_drive_choices(start_point, end_point):
-    """查驾车/打车的候选路线，最多留两条。"""
-    if not AMAP_KEY:
-        return []
-
-    response = _get_json(AMAP_DRIVE_URL, {
-        "origin": start_point,
-        "destination": end_point,
-        "key": AMAP_KEY,
-        "show_fields": "cost,tmcs",
-        "alternative_route": 2,
-    })
-
-    if response.get("status") != "1":
-        print(f"[路线] 驾车查询失败：{response.get('info')}")
-        return []
-
-    route = response.get("route") or {}
-    paths = route.get("paths") or []
-    taxi_cost = _money(route.get("taxi_cost"))
-
-    choices = []
-    seen = set()
-    first_minutes = None
-    first_distance = None
-
-    for path in paths:
-        distance_km = _meters_to_km(path.get("distance"))
-        minutes = _path_minutes(path)
-        if minutes <= 0:
-            continue
-
-        # 第一条是主方案，后面的备选如果远太多或慢太多就不摆出来了
-        if first_minutes is None:
-            first_minutes = minutes
-            first_distance = distance_km
-        elif (minutes > first_minutes * DRIVE_ALTERNATIVE_MAX_RATIO
-              or distance_km > first_distance * DRIVE_ALTERNATIVE_MAX_RATIO):
-            continue
-
-        # 两条备选的距离和用时都一样时，只留一条
-        mark = (distance_km, minutes)
-        if mark in seen:
-            continue
-        seen.add(mark)
-
-        cost = path.get("cost") or {}
-        tolls = _money(cost.get("tolls"))
-        traffic_lights = int(cost.get("traffic_lights") or 0)
-        traffic_text = _traffic_text(path.get("steps") or [])
-
-        choice = _empty_choice("drive", "打车/驾车")
-        choice["distance_km"] = distance_km
-        choice["minutes"] = minutes
-        choice["cost_yuan"] = round(taxi_cost + tolls, 1)
-        choice["tolls_yuan"] = tolls
-        choice["traffic_lights"] = traffic_lights
-        choice["traffic_text"] = traffic_text
-        choice["detail"] = f"红绿灯 {traffic_lights} 个；{traffic_text}"
-        if tolls > 0:
-            choice["detail"] += f"；过路费约 {tolls:.1f} 元"
-
-        choices.append(choice)
-        if len(choices) >= MAX_DRIVE_CHOICES:
-            break
-
-    return choices
-
-
-def get_bus_choices(start_point, end_point, start_city_code, end_city_code):
-    """查公交/地铁的候选路线，最多留两条。"""
-    if not AMAP_KEY:
-        return []
-
-    if not start_city_code or not end_city_code:
-        return []
-
-    response = _get_json(AMAP_BUS_URL, {
-        "origin": start_point,
-        "destination": end_point,
-        "key": AMAP_KEY,
-        "city1": start_city_code,
-        "city2": end_city_code,
-        "show_fields": "cost",
-    })
-
-    if response.get("status") != "1":
-        print(f"[路线] 公交查询失败：{response.get('info')}")
-        return []
-
-    route = response.get("route") or {}
-    transits = route.get("transits") or []
-
-    choices = []
-    seen = set()
-
-    for transit in transits:
-        cost = transit.get("cost") or {}
-        minutes = _seconds_to_minutes(cost.get("duration"))
-        if minutes <= 0:
-            continue
-
-        distance_km = _meters_to_km(transit.get("distance"))
-        walk_km = _meters_to_km(transit.get("walking_distance"))
-        fee = _money(cost.get("transit_fee"))
-
-        # 一段公交算一次乘车，换乘次数 = 乘车段数减一
-        bus_count = 0
-        lines = []
-        for segment in transit.get("segments") or []:
-            bus = segment.get("bus") or {}
-            buslines = bus.get("buslines") or []
-            if not buslines:
-                continue
-
-            bus_count += 1
-            line_name = _text(buslines[0].get("name")).split("(")[0]
-            if line_name and line_name not in lines:
-                lines.append(line_name)
-
-        transfer_count = max(0, bus_count - 1)
-
-        mark = (minutes, fee, walk_km)
-        if mark in seen:
-            continue
-        seen.add(mark)
-
-        detail = " → ".join(lines) if lines else "公交/地铁"
-        detail += f"；步行 {walk_km:.1f} 公里；换乘 {transfer_count} 次"
-        if _text(transit.get("nightflag")) == "1":
-            detail += "；夜班车"
-
-        choice = _empty_choice("bus", "公交/地铁")
-        choice["distance_km"] = distance_km
-        choice["minutes"] = minutes
-        choice["cost_yuan"] = fee
-        choice["walk_km"] = walk_km
-        choice["transfer_count"] = transfer_count
-        choice["lines"] = lines
-        choice["detail"] = detail
-
-        choices.append(choice)
-        if len(choices) >= MAX_BUS_CHOICES:
-            break
-
-    return choices
-
-
-def get_walk_choice(start_point, end_point):
-    """查步行路线，只返回一条。"""
-    if not AMAP_KEY:
-        return None
-
-    response = _get_json(AMAP_WALK_URL, {
-        "origin": start_point,
-        "destination": end_point,
-        "key": AMAP_KEY,
-        "show_fields": "cost",
-    })
-
-    if response.get("status") != "1":
-        print(f"[路线] 步行查询失败：{response.get('info')}")
-        return None
-
-    paths = ((response.get("route") or {}).get("paths") or [])
-    if not paths:
-        return None
-
-    path = paths[0]
-    distance_km = _meters_to_km(path.get("distance"))
-    minutes = _path_minutes(path)
-    if minutes <= 0:
-        return None
-
-    choice = _empty_choice("walk", "步行")
-    choice["distance_km"] = distance_km
-    choice["minutes"] = minutes
-    choice["walk_km"] = distance_km
-    choice["detail"] = "全程步行"
-    return choice
-
-
-def get_bike_choice(start_point, end_point):
-    """查骑行路线，只返回一条。"""
-    if not AMAP_KEY:
-        return None
-
-    response = _get_json(AMAP_BIKE_URL, {
-        "origin": start_point,
-        "destination": end_point,
-        "key": AMAP_KEY,
-        "show_fields": "cost",
-    })
-
-    if response.get("status") != "1":
-        print(f"[路线] 骑行查询失败：{response.get('info')}")
-        return None
-
-    paths = ((response.get("route") or {}).get("paths") or [])
-    if not paths:
-        return None
-
-    path = paths[0]
-    distance_km = _meters_to_km(path.get("distance"))
-    minutes = _path_minutes(path)
-    if minutes <= 0:
-        return None
-
-    choice = _empty_choice("bike", "骑行")
-    choice["distance_km"] = distance_km
-    choice["minutes"] = minutes
-    choice["detail"] = "全程骑行"
-    return choice
 
 
 # ---------- 给模型用的单段路线工具（返回文字）

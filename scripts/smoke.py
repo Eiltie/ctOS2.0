@@ -168,6 +168,19 @@ def check_pure():
         print(f"  FAIL 线程号: {e}")
 
     try:
+        from modules.trip.amap import _name_matches
+
+        # 高德会把乱码名模糊匹配到真实乡镇，必须挡住
+        assert _name_matches("青秀山", "青秀区青秀山(地铁站)") is True
+        assert _name_matches("南宁动物园", "西乡塘区南宁动物园") is True
+        assert _name_matches("不存在的地方xyz", "上林县西燕镇") is False
+        assert _name_matches("大雁塔", "上林县西燕镇") is False
+        print("  ok   地名匹配（乱码名不会被模糊匹配到别处）")
+    except Exception as e:
+        failures += 1
+        print(f"  FAIL 地名匹配: {e}")
+
+    try:
         from modules.trip.agent import build_messages
 
         msgs = build_messages("这一句", [["user", "上一句"], ["ai", "我回过的话"]])
