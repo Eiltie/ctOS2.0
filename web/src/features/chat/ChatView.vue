@@ -14,10 +14,13 @@ import EmptyState from '@/shared/components/EmptyState.vue'
 import MessageBubble from './MessageBubble.vue'
 import SessionList from './SessionList.vue'
 import SidebarDrawer from '@/shared/components/SidebarDrawer.vue'
+import TurnNavigator from '@/shared/components/TurnNavigator.vue'
 import PendingImages from '@/shared/attachments/PendingImages.vue'
 import ImageLightbox from '@/shared/attachments/ImageLightbox.vue'
 import { chatStore } from './store'
+import type { UiMessage } from './store'
 import { MAX_IMAGES_PER_MESSAGE } from '@/shared/attachments/api'
+import { scrollToAnchor } from '@/shared/lib/scrollToAnchor'
 import { roleplayStore } from './roleplay/store'
 import RoleProfilePanel from './roleplay/RoleProfilePanel.vue'
 import RoleMemoryPanel from './roleplay/RoleMemoryPanel.vue'
@@ -70,6 +73,50 @@ function scrollToBottom(smooth = true) {
     if (!el) return
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
   })
+}
+
+/**
+ * 把平铺的消息切成「轮」。
+ *
+ * 对话这边的 state.messages 是 user / assistant 一条一条平铺的，
+ * 而出行那边天生就是一轮一个对象。导航条要的是一轮一个刻度，
+ * 所以这里以「用户发的那条」为界切开：
+ *   一轮 = 一条 user + 紧随其后的所有 assistant
+ *
+ * 为什么连续多条 user 不合并：
+ *   每条 user 都是用户主动说的一句，都值得能跳回去。
+ */
+interface ChatTurn {
+  /** 这一轮的锚点 id（= 那条 user 消息的 uid） */
+  uid: number
+  /** 展开后的消息（第一条一定是 user） */
+  messages: UiMessage[]
+}
+
+const chatTurns = computed<ChatTurn[]>(() => {
+  const turns: ChatTurn[] = []
+
+  for (const message of state.messages) {
+    if (message.role === 'user' || turns.length === 0) {
+      turns.push({ uid: message.uid, messages: [message] })
+    } else {
+      turns.at(-1)!.messages.push(message)
+    }
+  }
+
+  return turns
+})
+
+/** 导航条的数据：一轮 = 用户问的那句话 */
+const navItems = computed(() =>
+  chatTurns.value.map((turn) => ({
+    uid: turn.uid,
+    text: turn.messages[0]?.content ?? '',
+  })),
+)
+
+function jumpToTurn(uid: number) {
+  scrollToAnchor(feed.value, uid)
 }
 
 watch(() => state.messages.length, () => scrollToBottom())
@@ -195,6 +242,13 @@ function leaveRole() {
       <RoleProfilePanel />
       <RoleMemoryPanel />
 
+      <!--
+        标题栏以下：左边一列「消息 + 输入框」，右边一列导航条。
+        导航条必须和 .chat-feed 是兄弟关系（不在滚动容器里），
+        否则它会被内容带着一起滚出屏幕。
+      -->
+      <div class="chat-body">
+        <div class="chat-column">
       <!-- 消息区 -->
       <div ref="feed" class="chat-feed">
         <!--
@@ -219,13 +273,26 @@ function leaveRole() {
           />
         </div>
 
+        <!--
+          按「轮」渲染：每轮回一个带锚点的容器，
+          右侧导航条靠 [data-anchor] 找回位置。
+          锚点挂在一轮的容器上而不是单条气泡上，是为了让
+          跳过去之后「我那句 + 它的回答」一起进屏幕。
+        -->
         <div v-else class="chat-inner">
-          <MessageBubble
-            v-for="message in state.messages"
-            :key="message.uid"
-            :message="message"
-            @open-image="lightboxImage = $event"
-          />
+          <div
+            v-for="turn in chatTurns"
+            :key="turn.uid"
+            :data-anchor="turn.uid"
+            class="chat-turn"
+          >
+            <MessageBubble
+              v-for="message in turn.messages"
+              :key="message.uid"
+              :message="message"
+              @open-image="lightboxImage = $event"
+            />
+          </div>
         </div>
       </div>
 
@@ -269,6 +336,15 @@ function leaveRole() {
           </button>
         </div>
       </div>
+        </div>
+
+        <!-- 右侧的轮次导航：和 .chat-column 并排，不随内容滚动 -->
+        <TurnNavigator
+          v-if="!state.messagesLoading && chatStore.hasMessages.value"
+          :items="navItems"
+          @jump="jumpToTurn"
+        />
+      </div>
     </main>
 
     <!-- 点开大图 -->
@@ -289,6 +365,29 @@ function leaveRole() {
 
 /* ---------- 右侧 ---------- */
 .chat-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/*
+ * 标题栏以下：左边一列内容（消息 + 输入框），右边一列导航条。
+ *
+ * 为什么导航条不放进 .chat-feed 里：
+ *   放进去它就是滚动内容的一部分，一滚就出屏幕。
+ *   在这一层并排，它跟着 .chat-body 定住，和内容滚不滚无关。
+ */
+.chat-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* 内容列：消息区 + 输入框，纵向排列 */
+.chat-column {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -372,6 +471,17 @@ function leaveRole() {
   max-width: var(--w-content);
   margin: 0 auto;
   padding: 0 var(--s-6);
+}
+
+/*
+ * 一轮的容器：给导航条当锚点。
+ *
+ * 不能用 display: contents —— 那样元素不生成盒子，
+ * getBoundingClientRect() 永远是 0，跳转会算到页面顶部去。
+ * 用块级容器，子元素（MessageBubble）自己带 margin，布局和原来一致。
+ */
+.chat-turn {
+  display: block;
 }
 
 .chat-empty {

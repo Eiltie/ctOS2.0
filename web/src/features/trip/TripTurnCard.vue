@@ -43,7 +43,7 @@ function answer(text: string) {
 </script>
 
 <template>
-  <div class="turn">
+  <div :data-anchor="turn.uid" class="turn">
     <!-- 用户提问 -->
     <div class="msg msg--me">
       <div class="msg-avatar">V</div>

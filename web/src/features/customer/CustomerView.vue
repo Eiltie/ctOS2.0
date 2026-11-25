@@ -11,7 +11,10 @@
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
+import TurnNavigator from '@/shared/components/TurnNavigator.vue'
+import { scrollToAnchor } from '@/shared/lib/scrollToAnchor'
 import { customerStore } from './store'
+import type { CustomerMessage } from './store'
 
 const { state } = customerStore
 
@@ -28,6 +31,40 @@ const SUGGESTIONS = [
 ]
 
 const hasMessages = computed(() => state.messages.length > 0)
+
+/**
+ * 把平铺的消息切成「轮」：一轮 = 一条 user + 紧随其后的所有 assistant。
+ * 和对话模块用的是同一套规则，导航条靠 [data-anchor] 找回位置。
+ */
+interface CustomerTurn {
+  uid: number
+  messages: CustomerMessage[]
+}
+
+const customerTurns = computed<CustomerTurn[]>(() => {
+  const turns: CustomerTurn[] = []
+
+  for (const message of state.messages) {
+    if (message.role === 'user' || turns.length === 0) {
+      turns.push({ uid: message.uid, messages: [message] })
+    } else {
+      turns.at(-1)!.messages.push(message)
+    }
+  }
+
+  return turns
+})
+
+const navItems = computed(() =>
+  customerTurns.value.map((turn) => ({
+    uid: turn.uid,
+    text: turn.messages[0]?.content ?? '',
+  })),
+)
+
+function jumpToTurn(uid: number) {
+  scrollToAnchor(feed.value, uid)
+}
 
 function scrollToBottom(smooth = true) {
   void nextTick(() => {
@@ -108,50 +145,69 @@ function pickSuggestion(text: string) {
         </p>
       </div>
 
-      <!-- 消息 -->
+      <!-- 消息：按轮分组，每轮一个锚点给导航条用 -->
       <div v-else class="customer-inner">
         <div
-          v-for="message in state.messages"
-          :key="message.uid"
-          class="msg"
-          :class="message.role === 'user' ? 'msg--me' : 'msg--ai'"
+          v-for="turn in customerTurns"
+          :key="turn.uid"
+          :data-anchor="turn.uid"
+          class="customer-turn"
         >
-          <div class="msg-avatar">{{ message.role === 'user' ? 'V' : '客' }}</div>
+          <div
+            v-for="message in turn.messages"
+            :key="message.uid"
+            class="msg"
+            :class="message.role === 'user' ? 'msg--me' : 'msg--ai'"
+          >
+            <div class="msg-avatar">{{ message.role === 'user' ? 'V' : '客' }}</div>
 
-          <div class="msg-body">
-            <!-- 还没收到第一个字 -->
-            <div
-              v-if="message.streaming && !message.content"
-              class="msg-content msg-typing"
-            >
-              <span class="phase">{{ state.phase || '正在思考…' }}</span>
-              <span class="dot" />
-              <span class="dot" />
-              <span class="dot" />
+            <div class="msg-body">
+              <!-- 还没收到第一个字 -->
+              <div
+                v-if="message.streaming && !message.content"
+                class="msg-content msg-typing"
+              >
+                <span class="phase">{{ state.phase || '正在思考…' }}</span>
+                <span class="dot" />
+                <span class="dot" />
+                <span class="dot" />
+              </div>
+
+              <div v-else class="msg-content">
+                {{ message.content
+                }}<span v-if="message.streaming" class="cursor" aria-hidden="true" />
+              </div>
+
+              <div v-if="message.error" class="msg-error">{{ message.error }}</div>
             </div>
-
-            <div v-else class="msg-content">
-              {{ message.content
-              }}<span v-if="message.streaming" class="cursor" aria-hidden="true" />
-            </div>
-
-            <div v-if="message.error" class="msg-error">{{ message.error }}</div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 输入区 -->
-    <div class="customer-composer">
-      <ChatComposer
-        ref="composer"
-        v-model="draft"
-        placeholder="问点关于这个项目的问题…"
-        :disabled="state.asking"
-        @send="send()"
-        @stop="stop"
-      />
-      <p class="composer-note">刷新后对话不保留</p>
+    <!--
+      主体：左边一列「消息 + 输入框」，右边一列导航条。
+      导航条必须和 .customer-feed 是兄弟关系（不在滚动容器里），
+      否则它会被内容带着一起滚出屏幕。
+    -->
+    <div class="customer-body">
+      <div class="customer-column">
+        <!-- 输入区 -->
+        <div class="customer-composer">
+          <ChatComposer
+            ref="composer"
+            v-model="draft"
+            placeholder="问点关于这个项目的问题…"
+            :disabled="state.asking"
+            @send="send()"
+            @stop="stop"
+          />
+          <p class="composer-note">刷新后对话不保留</p>
+        </div>
+      </div>
+
+      <!-- 右侧的轮次导航：和 .customer-column 并排，不随内容滚动 -->
+      <TurnNavigator v-if="hasMessages" :items="navItems" @jump="jumpToTurn" />
     </div>
   </div>
 </template>
@@ -161,6 +217,28 @@ function pickSuggestion(text: string) {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-height: 0;
+}
+
+/*
+ * 标题栏以下：左边一列内容（消息 + 输入框），右边一列导航条。
+ *
+ * 为什么导航条不放进 .customer-feed 里：
+ *   放进去它就是滚动内容的一部分，一滚就出屏幕。
+ *   在这一层并排，它跟着 .customer-body 定住。
+ */
+.customer-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+.customer-column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -268,6 +346,12 @@ function pickSuggestion(text: string) {
   max-width: var(--w-content);
   margin: 0 auto;
   padding: 0 var(--s-6);
+}
+
+/* 一轮的容器：给导航条当锚点。
+   不能用 display: contents —— 那样不生成盒子，getBoundingClientRect 全是 0。 */
+.customer-turn {
+  display: block;
 }
 
 .msg {

@@ -15,8 +15,10 @@ import ChatComposer from '@/shared/components/ChatComposer.vue'
 import TripList from './TripList.vue'
 import SidebarDrawer from '@/shared/components/SidebarDrawer.vue'
 import TripTurnCard from './TripTurnCard.vue'
+import TurnNavigator from '@/shared/components/TurnNavigator.vue'
 import PendingImages from '@/shared/attachments/PendingImages.vue'
 import { MAX_IMAGES_PER_MESSAGE } from '@/shared/attachments/api'
+import { scrollToAnchor } from '@/shared/lib/scrollToAnchor'
 import { tripStore } from './store'
 
 const { state, imageQueue: images } = tripStore
@@ -53,6 +55,15 @@ function scrollToBottom(smooth = true) {
     if (!el) return
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
   })
+}
+
+/** 导航条的数据：一轮 = 用户提问 + 回答，刻度代表那一问 */
+const navItems = computed(() =>
+  state.turns.map((turn) => ({ uid: turn.uid, text: turn.query })),
+)
+
+function jumpToTurn(uid: number) {
+  scrollToAnchor(feed.value, uid)
 }
 
 watch(() => state.turns.length, () => scrollToBottom())
@@ -158,6 +169,13 @@ function pickExample(text: string) {
         </div>
       </div>
 
+      <!--
+        标题栏以下：左边一列「消息 + 输入框」，右边一列导航条。
+        导航条必须和 .trip-feed 是兄弟关系（不在滚动容器里），
+        否则它会被内容带着一起滚出屏幕。
+      -->
+      <div class="trip-body">
+        <div class="trip-column">
       <div ref="feed" class="trip-feed">
         <!-- 加载历史 -->
         <div v-if="state.turnsLoading" class="trip-inner">
@@ -241,6 +259,15 @@ function pickExample(text: string) {
           </button>
         </div>
       </div>
+        </div>
+
+        <!-- 右侧的轮次导航：和 .trip-column 并排，不随内容滚动 -->
+        <TurnNavigator
+          v-if="!state.turnsLoading && hasTurns"
+          :items="navItems"
+          @jump="jumpToTurn"
+        />
+      </div>
     </main>
   </div>
 </template>
@@ -265,6 +292,25 @@ function pickExample(text: string) {
 
 /* ---------- 右侧 ---------- */
 .trip-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/*
+ * 标题栏以下：左边一列内容（消息 + 输入框），右边一列导航条。
+ * 在这一层并排，导航条跟着 .trip-body 定住，和内容滚不滚无关。
+ */
+.trip-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
+
+.trip-column {
   flex: 1;
   display: flex;
   flex-direction: column;
