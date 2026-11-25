@@ -12,6 +12,7 @@
  */
 import { computed } from 'vue'
 import {
+  cleanTableArtifacts,
   hasRichSyntax,
   parseInline,
   parseMarkdown,
@@ -24,10 +25,16 @@ const props = defineProps<{
   streaming?: boolean
 }>()
 
-/** 有没有可渲染的结构；没有就让调用方按纯文本处理 */
-const rich = computed(() => hasRichSyntax(props.text))
+/**
+ * 先清掉模型留下的表格残渣，再判断要不要走结构渲染。
+ * （「五点就天黑。|」这种末尾孤立的竖线，清掉之后就是普通段落）
+ */
+const cleaned = computed(() => cleanTableArtifacts(props.text))
 
-const blocks = computed(() => (rich.value ? parseMarkdown(props.text) : []))
+/** 有没有可渲染的结构；没有就让调用方按纯文本处理 */
+const rich = computed(() => hasRichSyntax(cleaned.value))
+
+const blocks = computed(() => (rich.value ? parseMarkdown(cleaned.value) : []))
 
 defineExpose({ rich })
 
@@ -123,7 +130,7 @@ function inline(text: string): InlineNode[] {
   </div>
 
   <!-- 没有结构：原样显示，保留换行（和以前的行为一致） -->
-  <div v-else class="md-plain">{{ text }}</div>
+  <div v-else class="md-plain">{{ cleaned }}</div>
 </template>
 
 <style scoped>

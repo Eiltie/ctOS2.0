@@ -5,6 +5,7 @@
 注意：失败返回「给模型看的提示文字」，不抛异常，免得打断整条流程。
 """
 
+import time
 from datetime import date, datetime, timedelta
 
 import httpx
@@ -13,6 +14,68 @@ from langchain_core.tools import tool
 # 天气：地名接口和预报接口
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+
+# ---------------------------------------------------------------------------
+# 共用一个连接池
+# ---------------------------------------------------------------------------
+# 为什么不再用 httpx.get()：
+#   它每次调用都新建 TCP + TLS 连接。Open-Meteo 的握手在国内偶发超时
+#   （实测每隔几次就失败一次，是建连阶段的问题，接口本身没问题）。
+#   复用连接池之后，首次握手成功后后面的请求直接走已有连接，
+#   失败率大幅下降；即便失败，重试也用同一个池再握一次手。
+#
+# 为什么要 keepalive：
+#   Open-Meteo 的预报接口一次查询要连一次，同一进程里连着查几个城市时，
+#   复用连接能省掉重复握手——而握手正是最容易卡住的环节。
+_CLIENT = httpx.Client(
+    timeout=httpx.Timeout(15.0, connect=8.0),
+    limits=httpx.Limits(max_keepalive_connections=4, max_connections=8),
+    # 跟随跳转；Open-Meteo 偶尔会把请求重定向到最近的节点
+    follow_redirects=True,
+    headers={"User-Agent": "ctOS/2.0 (trip weather)"},
+)
+
+# 一次查询最多试几次。
+#   为什么不试更多：每次失败最多等 8 秒（connect 超时），三次已经很慢了。
+#   为什么要试：失败几乎都是握手抖动，隔一下再握通常就过了。
+RETRY_TIMES = 3
+
+
+class WeatherNetworkError(Exception):
+    """天气服务连不上。和「没收录这个城市」是两回事，文案要分开。"""
+
+
+def _get_json(url: str, params: dict) -> dict:
+    """GET 一个 JSON，失败重试 RETRY_TIMES 次。都失败就抛最后一次的异常。
+
+    每次之间等 0.6 秒：握手失败往往是瞬时的，立刻重试容易再撞上同一个问题。
+
+    哪些不重试：
+      只跳过 ConnectError（连不上主机，比如没网、DNS 解析失败）。
+      ConnectTimeout 要重试——它多半是 TLS 握手卡住（截图里那次
+      `_ssl.c:1063: The handshake operation timed out` 就是它），
+      换个时机再握通常就过了，一次不试等于白白放弃。
+    """
+    last_error = None
+
+    for attempt in range(RETRY_TIMES):
+        try:
+            response = _CLIENT.get(url, params=params)
+            response.raise_for_status()
+            return response.json()
+        except httpx.ConnectError as e:
+            # 主机都连不上，重试没意义
+            print(f"[天气] 连不上主机，不再重试：{type(e).__name__} {e}")
+            raise
+        except Exception as e:
+            last_error = e
+            print(f"[天气] 第 {attempt + 1}/{RETRY_TIMES} 次请求失败：{type(e).__name__} {e}")
+            # 最后一次不用再等了
+            if attempt < RETRY_TIMES - 1:
+                time.sleep(0.6)
+
+    raise last_error  # type: ignore[misc]
+
 
 # 预报分档：按「整趟行程最远的那天距今天几天」判断属哪一档
 #   3 天内   准确，直接给结论
@@ -67,24 +130,32 @@ def _city_name_variants(city: str) -> list:
 
 
 def _lookup_city(city: str) -> dict | None:
-    """把城市名换成地点信息（含经纬度）。所有写法都查不到时返回 None。
+    """把城市名换成地点信息（含经纬度）。查不到返回 None。
 
     查到多个同名地点时取人口最多的那个——
     比如搜"杭州"会同时返回浙江的杭州和四川某个同名小镇。
+
+    网络失败和"确实没这个地方"要分开：
+    前者该让用户重试，后者该告诉用户换个写法。
+    两种情况都返回 None 会让文案说不清楚，所以抛一个专门的异常。
     """
     tried_names = _city_name_variants(city)
 
     for name in tried_names:
-        # httpx.get 里只有第一个参数（地址）是必须的，
-        # params 和 timeout 都能不写。".json()" 把返回的文字转成字典
-        resp = httpx.get(GEOCODE_URL, timeout=15, params={
-            "name": name, "count": 5, "language": "zh", "format": "json",
-        })
+        try:
+            data = _get_json(GEOCODE_URL, {
+                "name": name, "count": 5, "language": "zh", "format": "json",
+            })
+        except Exception:
+            # 网络断了就别再试后面的写法了：
+            # 换城市名治不了网络问题，只会让用户多等几十秒
+            raise WeatherNetworkError("网络连不上天气服务")
 
         # "results" 是地名接口自己定的字段名，写成别的就取不到
-        matches = resp.json().get("results") or []
+        matches = data.get("results") or []
 
         if not matches:
+            # 这个写法没查到这个地名，换下一个写法试试（比如北京 → 北京市）
             continue
 
         # 人口为 None 的按 0 处理，避免比较时出错
@@ -94,15 +165,10 @@ def _lookup_city(city: str) -> dict | None:
 
 
 def _fetch_forecast(city_info, first_day, last_day):
-    """取预报数据，失败自动重试一次；两次都失败返回 None。
+    """取预报数据；重试都失败返回 None。
 
-    为什么重试 2 次而不是 1 次：
-        Open-Meteo 的 SSL 握手会偶发超时，实测第一次失败、第二次就成功。
-        多试一次能把绝大多数偶发失败吃掉；试太多次又会拖慢回复，所以两次。
-
-    为什么第二次超时短一点：
-        第一次已经耗掉 15 秒了，再等 15 秒用户会觉得卡死。
-        第二次给 10 秒足够——建连正常的话 1 秒内就返回。
+    重试逻辑统一在 _get_json 里了（共用连接池 + 3 次）。
+    这里只负责组参数和取出 daily 那一段。
     """
     params = {
         "latitude": city_info["latitude"],
@@ -113,14 +179,10 @@ def _fetch_forecast(city_info, first_day, last_day):
         "end_date": str(last_day),
     }
 
-    for attempt, timeout in enumerate((15, 10)):
-        try:
-            response = httpx.get(FORECAST_URL, timeout=timeout, params=params)
-            return response.json().get("daily") or {}
-        except Exception as e:
-            print(f"[天气] 第 {attempt + 1} 次请求失败：{type(e).__name__} {e}")
-
-    return None
+    try:
+        return _get_json(FORECAST_URL, params).get("daily") or {}
+    except Exception:
+        return None
 
 
 # 这个 @tool 是让 AI 能调这个函数用的，它自己不收参数，
@@ -162,10 +224,15 @@ def get_weather(city: str, days: int = 3, start_date: str = "") -> str:
                 f"今天是 {today}，最远只能查到 {last_queryable_day}。")
 
     # 天气接口只认经纬度，所以得先拿城市名换一次坐标
+    # 天气接口只认经纬度，所以得先拿城市名换一次坐标。
+    # 这里要区分两种失败：
+    #   网络连不上   → 让用户重试，别说"没这个地方"
+    #   确实查不到   → 提醒换个写法
     try:
         city_info = _lookup_city(city)
-    except Exception as e:
-        return f"查询天气失败（{e}），请稍后重试。"
+    except WeatherNetworkError:
+        return (f"查询天气失败（网络连不上天气服务），请稍后重试。"
+                f"如果急着回答，可以按常识说个大概，但要说明这是经验判断。")
 
     if not city_info:
         return (f"没找到「{city}」的天气数据。"
@@ -173,12 +240,6 @@ def get_weather(city: str, days: int = 3, start_date: str = "") -> str:
                 f"如果还查不到，说明天气数据源没收录这个地方，"
                 f"建议出发前用手机天气 App 再确认一次。")
 
-    # 拿天气数据。经纬度这两个是必须给的，剩下几个不写也行
-    #
-    # 为什么要重试：
-    #   实测 api.open-meteo.com 的 SSL 握手会偶发超时（大概每三五次一次），
-    #   而且第一次失败、紧接着重试就成功了——是建连阶段的问题，不是接口本身。
-    #   不重试的话，用户就会看到"查不到天气"，但实际上数据是有的。
     forecast = _fetch_forecast(city_info, first_day, last_day)
 
     if forecast is None:

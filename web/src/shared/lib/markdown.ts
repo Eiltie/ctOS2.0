@@ -250,3 +250,32 @@ export function hasRichSyntax(text: string): boolean {
   if (!text) return false
   return /\||^\s*[-*•]\s|^\s*\d+[.)]\s|^\s*#{1,4}\s|\*\*|`/m.test(text)
 }
+
+/**
+ * 清掉模型留下的表格残渣。
+ *
+ * 什么算残渣：
+ *   模型想排表格，写了两句又改了主意，末尾留下一个孤零零的 `|`
+ *   （截图里就出现过「五点就天黑。|」）。
+ *   还有那种只写了一行、凑不成表格的 `| a | b |`。
+ *
+ * 为什么放在渲染前统一处理：
+ *   这类杂质只在「不是表格的地方」出现。真正的表格行会被
+ *   parseMarkdown 认出来，不会走到这里。
+ *
+ * 只处理两种明确的形态，不做通用清洗——
+ * 万一用户正文里真的在讨论 `a | b`（比如讲代码），不该被误伤：
+ *   1. 段落末尾孤立的 `|`（前面是中文标点或句末）
+ *   2. 整行只有 `|` 和空格
+ */
+export function cleanTableArtifacts(text: string): string {
+  if (!text || !text.includes('|')) return text
+
+  return (
+    text
+      // 行尾的孤立竖线：`。|` `」|` `字|` 这种，前面紧跟句子结尾
+      .replace(/([。！？；」』）)\n])\s*\|\s*$/gm, '$1')
+      // 整行只有一个/几个竖线
+      .replace(/^\s*\|[\s|]*$/gm, '')
+  )
+}
