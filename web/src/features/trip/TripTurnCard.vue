@@ -14,6 +14,7 @@ import { computed, ref } from 'vue'
 import type { TripTurn } from './events'
 import AskPanel from './AskPanel.vue'
 import AttachmentImage from '@/shared/attachments/AttachmentImage.vue'
+import MarkdownBlock from '@/shared/components/MarkdownBlock.vue'
 import { tripStore } from './store'
 
 const props = defineProps<{
@@ -66,8 +67,12 @@ function answer(text: string) {
           <span class="dot" /><span class="dot" /><span class="dot" />
         </div>
 
-        <!-- 正文 -->
-        <div v-else-if="turn.reply" class="msg-bubble-plain">{{ turn.reply }}</div>
+        <!-- 正文：有表格/列表就渲染成结构，纯文字仍按原样显示 -->
+        <MarkdownBlock
+          v-else-if="turn.reply"
+          :text="turn.reply"
+          class="msg-markdown"
+        />
 
         <!-- 工具痕迹：它查了什么 -->
         <div v-if="hasTools" class="trace">

@@ -13,6 +13,7 @@ import { computed } from 'vue'
 import type { UiMessage } from './store'
 import AttachmentImage from '@/shared/attachments/AttachmentImage.vue'
 import GeneratedImage from '@/shared/attachments/GeneratedImage.vue'
+import MarkdownBlock from '@/shared/components/MarkdownBlock.vue'
 
 const props = defineProps<{
   message: UiMessage
@@ -67,23 +68,12 @@ const isEmptyStreaming = computed(
 )
 
 /**
- * 把回复按空行拆成段落。
+ * 段落拆分的活儿现在交给 MarkdownBlock 了。
  *
- * 为什么需要：
- *   模型的长回复里，段落之间是一个空行。如果整段文字用 pre-wrap 渲染，
- *   两个段落会紧贴在一起，读起来很累。
- *   拆成独立的 <p> 之后，段落间距可以单独控制，
- *   而且流式输出时新段落也会自然出现（内容是增量更新的，computed 会跟着重算）。
+ * 以前这里按空行把正文拆成 <p>，是为了段落间距；
+ * 现在 MarkdownBlock 解析块级结构时会顺带分段，
+ * 两边都拆一遍反而会让「一段里带表格」的情况出错。
  */
-const paragraphs = computed(() => {
-  const raw = bodyText.value
-  if (!raw) return []
-
-  return raw
-    .split(/\n\s*\n/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
-})
 </script>
 
 <template>
@@ -109,11 +99,9 @@ const paragraphs = computed(() => {
         <span class="dot" />
       </div>
 
-      <!-- 正文：按段落渲染，长回复的段落之间才有呼吸空间 -->
+      <!-- 正文：有表格/列表就渲染成结构，纯文字仍按段落显示 -->
       <div v-else class="msg-bubble">
-        <p v-for="(para, index) in paragraphs" :key="index" class="msg-para">
-          {{ para }}
-        </p>
+        <MarkdownBlock :text="bodyText" :streaming="isStreaming" />
         <span v-if="isStreaming" class="cursor" aria-hidden="true" />
       </div>
 
@@ -241,17 +229,6 @@ const paragraphs = computed(() => {
 .msg--me .msg-bubble {
   background: var(--c-bubble-me);
   border-top-right-radius: var(--r-sm);
-}
-
-/* 段落：长回复靠这个间距分出层次 */
-.msg-para {
-  margin: 0;
-  /* 段落内部保留换行（比如列表、分行的话） */
-  white-space: pre-wrap;
-}
-
-.msg-para + .msg-para {
-  margin-top: 0.9em;
 }
 
 /* 流式光标 */
