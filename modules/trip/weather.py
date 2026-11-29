@@ -28,7 +28,10 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 #   Open-Meteo 的预报接口一次查询要连一次，同一进程里连着查几个城市时，
 #   复用连接能省掉重复握手——而握手正是最容易卡住的环节。
 _CLIENT = httpx.Client(
-    timeout=httpx.Timeout(15.0, connect=8.0),
+    # connect 4 秒：建连正常时 1 秒内就回来，4 秒还没连上基本就是卡住了。
+    #   原来是 8 秒，× 3 次重试 = 最多 24 秒，用户等不起。
+    # read 15 秒：数据本身很小，给足余量。
+    timeout=httpx.Timeout(15.0, connect=4.0),
     limits=httpx.Limits(max_keepalive_connections=4, max_connections=8),
     # 跟随跳转；Open-Meteo 偶尔会把请求重定向到最近的节点
     follow_redirects=True,
@@ -36,9 +39,15 @@ _CLIENT = httpx.Client(
 )
 
 # 一次查询最多试几次。
-#   为什么不试更多：每次失败最多等 8 秒（connect 超时），三次已经很慢了。
-#   为什么要试：失败几乎都是握手抖动，隔一下再握通常就过了。
+#   为什么不试更多：失败几乎都是握手抖动，但每次要等 connect 超时（4 秒），
+#   三次就是 12 秒上限。再多用户已经在骂了。
 RETRY_TIMES = 3
+
+# 整次查询的时间预算（秒）。超了就不再重试，直接认输。
+#   为什么需要它：单次超时 × 次数 是最坏情况，但可能出现
+#   "每次都慢但没到超时"——那样重试叠加起来同样很难看。
+#   有这个总闸，最坏就是 10 秒，不会拖到半分钟。
+TOTAL_BUDGET_SECONDS = 10.0
 
 
 class WeatherNetworkError(Exception):
@@ -55,7 +64,11 @@ def _get_json(url: str, params: dict) -> dict:
       ConnectTimeout 要重试——它多半是 TLS 握手卡住（截图里那次
       `_ssl.c:1063: The handshake operation timed out` 就是它），
       换个时机再握通常就过了，一次不试等于白白放弃。
+
+    总耗时受 TOTAL_BUDGET_SECONDS 限制：预算用完就停，
+    不会因为连试三次把请求拖到二十几秒。
     """
+    started = time.time()
     last_error = None
 
     for attempt in range(RETRY_TIMES):
@@ -70,9 +83,17 @@ def _get_json(url: str, params: dict) -> dict:
         except Exception as e:
             last_error = e
             print(f"[天气] 第 {attempt + 1}/{RETRY_TIMES} 次请求失败：{type(e).__name__} {e}")
+
             # 最后一次不用再等了
-            if attempt < RETRY_TIMES - 1:
-                time.sleep(0.6)
+            if attempt >= RETRY_TIMES - 1:
+                break
+
+            # 预算已经花掉大半，再试大概率也是超时，不如早点认输
+            if time.time() - started > TOTAL_BUDGET_SECONDS:
+                print(f"[天气] 已用 {time.time() - started:.1f}s，超过预算，不再重试")
+                break
+
+            time.sleep(0.6)
 
     raise last_error  # type: ignore[misc]
 
