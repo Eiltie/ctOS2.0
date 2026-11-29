@@ -79,30 +79,41 @@ const FRONTEND_API = {
   'GET /health': { response: ['ok', 'database', 'user'] },
 }
 
-/** 前端处理的 SSE 事件类型 */
+/**
+ * 前端处理的 SSE 事件类型。
+ *
+ * 和 features/trip/events.ts 的 switch、customer/store.ts 的 switch 对齐。
+ * 后端实际只发这 8 种（见 api/contract.py 的 SSE_KINDS）。
+ */
 const FRONTEND_SSE_KINDS = [
+  // 智能出行
   'SAY',
-  'START',
-  'STEP',
+  'TOOL',
+  'TOOL_OK',
   'TOKEN',
   'DONE',
-  'CHAT',
-  'SAVED',
-  'ERROR',
   'ASK',
-  'ASK_PLACE',
-  'ASK_SPOTS',
-  // 生图：出行侧主动提议后画出来的图，events.ts 的 IMAGE 分支处理
-  'IMAGE',
+  // 客服
+  'START',
+  // 通用
+  'ERROR',
 ]
 
-/** 前端认识的段落 key（出行里 TOKEN/DONE 的 key） */
-const FRONTEND_SECTION_KEYS = {
-  ROUTE: ['route_need', 'route_compare', 'route_decision', 'route_tips'],
-  TRAVEL: ['weather', 'spots', 'itinerary', 'advice'],
-}
+/**
+ * 前端认识的段落 key（出行里 TOKEN/DONE 的 key）。
+ *
+ * 现在是 Agent 循环，一轮只有一段正文，不再分「路线四段/攻略四段」，
+ * 所以这里是空的。后端 SECTION_KEYS 也是空的，两边对齐。
+ */
+const FRONTEND_SECTION_KEYS = {}
 
-/** 前端认识的轮次类型 */
+/**
+ * 前端认识的轮次类型。
+ *
+ * 新数据只会是 CHAT；ROUTE / TRAVEL 是旧架构写进库的历史数据，
+ * 打开老记录时要能认得（见 features/trip/events.ts 的 turnFromHistory）。
+ * 所以这里保留三个，和后端 db_trip.ALLOWED_TURN_KINDS 一致。
+ */
 const FRONTEND_TURN_KINDS = ['CHAT', 'ROUTE', 'TRAVEL']
 
 // ============================================================================

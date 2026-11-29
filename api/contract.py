@@ -134,20 +134,21 @@ API = {
         "request": ["query", "history", "chat_id", "image_ids"],
         "content_type": "text/event-stream",
     },
-    "POST /trip/route/choose": {
-        "desc": "用户在候选方案里选了一条",
-        "request": ["thread_id", "choice_id", "chat_id"],
+    # Agent 停在 ask_user 等人回答，用户给了答案，接着往下跑。
+    # 这是"接着跑一段流"，事件格式和 /trip/chat 完全一致。
+    "POST /trip/resume": {
+        "desc": "Agent 停下来提问后，带着用户的回答继续",
+        "request": ["thread_id", "answer", "chat_id"],
         "content_type": "text/event-stream",
     },
-    "POST /trip/route/place": {
-        "desc": "用户从地点候选里挑了一个",
-        "request": ["thread_id", "place"],
-        "content_type": "text/event-stream",
+    # 前端刷新后重开提问卡片用：这个线程当时问的是什么。
+    "GET /trip/pending/{thread_id}": {
+        "desc": "取出这次暂停问的问题和选项",
+        "response": ["question", "options"],
     },
-    "POST /guide/spots": {
-        "desc": "攻略勾完景点，继续排行程",
-        "request": ["thread_id", "removed", "added"],
-        "content_type": "text/event-stream",
+    "GET /trip/ping": {
+        "desc": "出行模块存活检测（不需要登录）",
+        "response": ["ok", "module"],
     },
     "GET /trip/list": {
         "desc": "出行记录列表",
@@ -180,6 +181,10 @@ API = {
         "request": ["query", "history"],
         "content_type": "text/event-stream",
     },
+    "GET /customer/ping": {
+        "desc": "客服模块存活检测（不需要登录）",
+        "response": ["ok", "module"],
+    },
 
     # ---------- 其他 ----------
     "GET /notice": {
@@ -208,41 +213,43 @@ API = {
 
 # SSE 事件类型。
 # 前端没处理到的 kind 会被静默忽略——这里列全，前端对不上的要报警告。
+#
+# 这里只列**现在真的会发出去**的。旧架构（调度器 + 路线/攻略子图）
+# 留下过 START 带 mode、STEP 进度条、CHAT、SAVED、IMAGE、
+# ASK_PLACE、ASK_SPOTS 这些，那些模块已经删了，事件也不会再发，
+# 留着只会让人以为系统还在用那套流程。
 SSE_KINDS = {
-    # 通用
-    "SAY": "一句进度说明（纯文本气泡）",
-    "START": "开始，带 mode 表示走哪个能力",
-    "STEP": "进度条上点亮某一步",
-    "TOKEN": "逐字输出，带 key 表示这段属于哪一部分",
-    "DONE": "某一段写完，带 key 和完整 text",
-    "CHAT": "一整段对话式回复，带 chat_id",
-    "SAVED": "这一轮已存库，带 chat_id",
+    # ---------- 智能出行 ----------
+    "SAY": "一句进度说明 / 心跳（纯文本，不产生正文）",
+    "TOOL": "开始调一个工具，带 name / args / text",
+    "TOOL_OK": "工具跑完了，带 name / result（成品类工具 result 为空的）",
+    "TOKEN": "正文逐字推送",
+    "DONE": "这一轮说完了，带完整 text / thread_id / chat_id",
+    "ASK": "Agent 停下来等人回答，带 thread_id / question / options",
+
+    # ---------- 客服 ----------
+    "START": "开始（客服流程用）",
+
+    # ---------- 通用 ----------
     "ERROR": "出错，带 message",
-
-    # 生图（出行侧主动提议之后画出来的图）
-    "IMAGE": "AI 生成了一张图，带 image_id（取图走 GET /chat/attachment/{id}）",
-
-    # 需要用户操作的暂停
-    "ASK": "让用户从路线候选里选一条",
-    "ASK_PLACE": "地点有歧义，让用户选一个",
-    "ASK_SPOTS": "攻略的景点清单，让用户勾选",
 }
 
-# 出行里，TOKEN/DONE/STEP 的 key 有哪些。
-# 来自 modules/trip/route/stream.py 的 ROUTE_STEP_TEXT、
-#      modules/trip/guide/stream.py 的 GUIDE_SECTION_KEYS / GUIDE_STEP_TEXT。
-SECTION_KEYS = {
-    # 路线：确认需求 → 查方案 → 整理推荐 → 出发提醒
-    "ROUTE": ["route_need", "route_compare", "route_decision", "route_tips"],
-    # 攻略：天气 → 景点 → 行程 → 游玩建议
-    "TRAVEL": ["weather", "spots", "itinerary", "advice"],
-}
+# 出行里 TOKEN/DONE 的 key。
+#
+# 现在是 Agent 循环，一轮只有一段正文，不再分「路线四段/攻略四段」，
+# 所以这里是空的。保留这个键是为了 /contract 的返回结构不变，
+# 前端和脚本不用改。以后真要分段，再往这里加。
+SECTION_KEYS = {}
 
-# 每一轮的类型（trip_sessions.turn_kind）
+# 每一轮的类型（trip_sessions.turn_kind）。
+#
+# 三个值都是**写库时合法的**（见 db_trip.ALLOWED_TURN_KINDS），
+# 前端回放历史记录时要能认得。
+# 新数据只会写 CHAT；ROUTE / TRAVEL 是旧架构留下的，库里还有老记录。
 TURN_KINDS = {
     "CHAT": "直接回答",
-    "ROUTE": "调了路线子图",
-    "TRAVEL": "调了攻略子图",
+    "ROUTE": "旧架构：调了路线子图（仅历史数据）",
+    "TRAVEL": "旧架构：调了攻略子图（仅历史数据）",
 }
 
 # 反馈里允许的值（databases/modules/db_feedback.py 的 VALID_*）
@@ -255,7 +262,9 @@ IMAGE_FIELDS = ["id", "rel_path", "mime", "byte_size"]
 
 # 契约版本：字段或事件有任何变化就改这个日期。
 # 前端 check-api-contract 会打印出来，方便确认两边对着的是同一版。
-CONTRACT_VERSION = "2026-11-18"
+#   2026-11-29  清掉旧架构（路线/攻略子图）残留：三个失效接口、
+#               七个不再发送的事件、SECTION_KEYS；补上 resume/pending/ping。
+CONTRACT_VERSION = "2026-11-29"
 
 
 def contract():

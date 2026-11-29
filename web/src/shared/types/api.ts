@@ -116,8 +116,8 @@ export interface RoleSessionInfo {
 
 /**
  * GET /trip/list 的一条。
- * 注意 last_kind 只代表**最后一轮**是什么，不代表整个会话都是那种类型：
- * 同一个会话里可以先后调路线子图、攻略子图、直接回答。
+ * last_kind 只代表**最后一轮**，不代表整个会话。
+ * 新数据全是 CHAT；ROUTE / TRAVEL 只可能出现在旧架构写的历史记录里。
  */
 export interface TripSummary {
   id: number
@@ -129,14 +129,19 @@ export interface TripSummary {
   last_kind: TripTurnKind | ''
 }
 
-/** 一轮的类型，对应后端的 trip_sessions.turn_kind */
+/**
+ * 一轮的类型，对应后端的 trip_sessions.turn_kind。
+ *
+ * 现在只会写 CHAT。ROUTE / TRAVEL 是旧架构留下的，
+ * 保留是因为老记录还在库里，打开时要能显示出来。
+ */
 export type TripTurnKind = 'CHAT' | 'ROUTE' | 'TRAVEL'
 
 /**
- * 一轮里 AI 的产出。三组字段各管一摊：
- *   CHAT   → chat_reply
- *   ROUTE  → route_need / route_compare / route_decision / route_tips
- *   TRAVEL → weather / spots / itinerary / advice
+ * 一轮里 AI 的产出。
+ *
+ * 新数据只填 chat_reply，其余字段是旧架构的四段式内容，
+ * 为的是打开历史记录时老数据还能渲染出来（见 events.ts 的 turnFromHistory）。
  */
 export interface TripAiOutput {
   chat_reply: string
@@ -214,70 +219,15 @@ export type TripEvent =
   /** 出错了。message 是可以直接给用户看的文案 */
   | { kind: 'ERROR'; message: string }
 
-/** ASK 事件里的一个选项（现在就是一句人话，字符串本身） */
-
-/** 兼容存量类型：历史记录里仍然有三段式的旧数据 */
-export interface LegacyTripAiOutput {
-  chat_reply?: string
-  route_need?: string
-  route_compare?: string
-  route_decision?: string
-  route_tips?: string
-  weather?: string
-  spots?: string
-  itinerary?: string
-  advice?: string
-}
-
-/** ASK 事件里的一条路线候选 */
-export interface RouteOption {
-  id: string
-  /** 方案一 / 方案二 */
-  name: string
-  /** 一行摘要：打车 · 约44分钟 · 16.7公里 · 约43元 */
-  label: string
-  /** 补充说明：红绿灯 9 个；畅通 59%… */
-  note: string
-  /** 结构化的展示信息（后端已经整理好，前端直接画卡片即可） */
-  card: RouteOptionCard
-  /** 表格行（和 card 内容重复，用哪个都行） */
-  row?: RouteOptionRow
-  /** 是否是后端推荐的 */
-  recommended?: boolean
-}
-
-/** 路线方案卡片的展示数据 */
-export interface RouteOptionCard {
-  /** drive / transit / bus / walk / bike … 决定用什么图标 */
-  mode: string
-  /** 打车 / 公交 / 地铁 … */
-  title: string
-  /** 点到点直达 · 不用换乘 */
-  desc: string
-  minutes: number
-  cost: number
-  distance: number
-  /** 【步行 0.0 公里】【红绿灯 9 个】 */
-  facts: string[]
-  /** 换乘线路：地铁1号线 → 地铁3号线 → 103路（可能是空串） */
-  lines: string
-}
-
-export interface RouteOptionRow {
-  name: string
-  minutes: string
-  distance: string
-  cost: string
-  walk: string
-  transfer: string
-}
-
-/** ASK_PLACE 事件里的一个地点候选 */
-export interface PlaceOption {
-  id: string
-  label: string
-  note: string
-}
+/**
+ * 下面是旧架构（调度器 + 路线/攻略子图）的遗留类型，已经删掉了：
+ *   RouteOption / RouteOptionCard / RouteOptionRow  —— 路线候选卡片
+ *   PlaceOption                                   —— 地点候选
+ *   LegacyTripAiOutput                            —— 四段式历史数据
+ *
+ * 现在历史记录一律走 TripAiOutput（它的字段是全量、带默认值的），
+ * events.ts 的 turnFromHistory 直接按 Record 取，不需要单独的类型。
+ */
 
 /** 客服的事件（POST /customer/chat） */
 export type CustomerEvent =
