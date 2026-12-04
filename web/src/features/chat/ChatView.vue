@@ -7,7 +7,7 @@
  * 布局：
  *   左侧会话列表（SessionList）+ 右侧对话区
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import ChatComposer from '@/shared/components/ChatComposer.vue'
 import EmptyState from '@/shared/components/EmptyState.vue'
@@ -24,6 +24,7 @@ import { scrollToAnchor } from '@/shared/lib/scrollToAnchor'
 import { roleplayStore } from './roleplay/store'
 import RoleProfilePanel from './roleplay/RoleProfilePanel.vue'
 import RoleMemoryPanel from './roleplay/RoleMemoryPanel.vue'
+import MemoryPanel from './MemoryPanel.vue'
 
 const router = useRouter()
 const { state, imageQueue: images } = chatStore
@@ -46,6 +47,19 @@ const activeRole = computed(() =>
   roleplayStore.state.roles.find((role) => role.id === state.activeRoleId),
 )
 
+/**
+ * 刷新页面或者直接从左侧栏点进一个角色会话时，角色列表可能还没加载过
+ * （那是选角页负责的）。列表没加载就找不到角色卡，
+ * 标题会退化成会话标题、emoji 和「档案/记忆」按钮也都不出现。
+ *
+ * 所以这里挂载时补一次。已经有数据就不重复请求。
+ */
+onMounted(() => {
+  if (!roleplayStore.state.roles.length && !roleplayStore.state.loading) {
+    void roleplayStore.loadRoles()
+  }
+})
+
 /** 标题：角色会话显示角色名，否则显示会话标题 */
 const title = computed(() => {
   if (activeRole.value) return activeRole.value.name
@@ -57,13 +71,21 @@ const turnCount = computed(
   () => state.messages.filter((m) => !(m.streaming && !m.content)).length,
 )
 
-/** 副标题 */
+/**
+ * 副标题。
+ *
+ * 没有消息时不显示：那时候标题本来就写着「新对话」，
+ * 底下再写一遍「新对话」是同一句话说两次。
+ * 有消息之后才显示条数，角色会话还要标出身份。
+ */
 const subtitle = computed(() => {
   const count = turnCount.value
+  if (!count) return ''
+
   if (isRoleChat.value) {
-    return count ? `角色扮演 · ${count} 条消息` : '角色扮演'
+    return `角色扮演 · ${count} 条消息`
   }
-  return count ? `闲聊 · ${count} 条消息` : '新对话'
+  return `闲聊 · ${count} 条消息`
 })
 
 /** 新消息进来时自动滚到底部 */
@@ -215,7 +237,7 @@ function leaveRole() {
             <span v-if="activeRole" class="title-emoji">{{ activeRole.emoji }}</span>
             {{ title }}
           </div>
-          <div class="chat-sub">{{ subtitle }}</div>
+          <div v-if="subtitle" class="chat-sub">{{ subtitle }}</div>
         </div>
 
         <!-- 角色会话才有这几个入口 -->
@@ -236,11 +258,28 @@ function leaveRole() {
           </button>
           <button type="button" class="ghost-btn" @click="leaveRole">换个角色</button>
         </div>
+
+        <!--
+          普通闲聊：看这个会话记住了什么。
+          只在已有会话时出现 —— 新会话还没东西可记。
+          角色会话不显示这个：那边的「记忆」是跟着角色走的（跨会话），
+          和这边的「会话记忆」是两回事，两个按钮并排会让人分不清。
+        -->
+        <div v-else-if="state.currentSessionId !== null" class="chat-head-actions">
+          <button
+            type="button"
+            class="ghost-btn"
+            @click="chatStore.openMemory(state.currentSessionId)"
+          >
+            记忆
+          </button>
+        </div>
       </div>
 
-      <!-- 角色档案 / 记忆面板 -->
+      <!-- 角色档案 / 角色记忆 / 会话记忆面板 -->
       <RoleProfilePanel />
       <RoleMemoryPanel />
+      <MemoryPanel />
 
       <!--
         标题栏以下：左边一列「消息 + 输入框」，右边一列导航条。
@@ -269,7 +308,6 @@ function leaveRole() {
           <EmptyState
             icon="💬"
             title="开始一段对话"
-            description="随便聊点什么，发第一句话就会自动建一个会话"
           />
         </div>
 
@@ -311,7 +349,7 @@ function leaveRole() {
         <ChatComposer
           ref="composer"
           v-model="draft"
-          placeholder="说点什么…（也可以直接拖图片进来）"
+          placeholder="说点什么…"
           :disabled="state.streaming"
           allow-image
           :allow-empty="images.state.images.length > 0"

@@ -31,7 +31,13 @@
 
 **对话**
 
-多轮对话，会话存在左侧栏。支持上传图片提问，说「画一只猫」会调生图。
+一个 Agent 循环，模型自己决定直接说还是动手。手上有两个工具：
+
+- **画图**：说「画一只猫」就画，画完不啰嗦地复述画面
+- **联网**：会变的事（天气、股价、新闻）去查，不会变的事（原理、观点）直接答
+
+查了、画了多久，界面上看得见（「正在画图…」，以及可以展开的工具痕迹）。
+支持上传图片提问，会话存在左侧栏。
 
 **角色扮演**
 
@@ -122,10 +128,9 @@ JWT_SECRET_KEY=         # python -c "import secrets; print(secrets.token_urlsafe
 │   ├── security.py     密码哈希 + JWT
 │   └── routes/         每个模块一个文件
 ├── modules/        业务模块
-│   ├── chat/           对话（roleplay/ 是角色扮演）
-│   ├── trip/           出行（route/ 路线，guide/ 攻略）
-│   ├── customer/       客服（rag/ 是检索系统）
-│   └── generate_prompts/  提示词生成
+│   ├── chat/           对话（Agent 循环 + 生图工具；roleplay/ 是角色扮演）
+│   ├── trip/           出行（单循环 Agent + 四个工具）
+│   └── customer/       客服（rag/ 是检索系统）
 ├── tools/          两个以上模块在用的工具
 │   ├── search.py       联网搜索
 │   └── imagesproduct.py 生图

@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 /**
  * 左侧会话列表（对话模块用）。
  *
@@ -209,7 +209,6 @@ async function deleteSelected() {
         v-else-if="!state.sessions.length"
         icon="💬"
         title="还没有会话"
-        description="发第一句话就会自动创建"
       />
 
       <button

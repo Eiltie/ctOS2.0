@@ -56,6 +56,19 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 会话记忆：聊得太长时，早期对话压成一段摘要，免得它忘事。
+--
+-- summary            早期对话的压缩结果，拼进系统提示词
+-- summary_covers_id  摘要覆盖到哪条消息（messages.id）。
+--                    读历史时只取 id 比它大的，前面的已经进摘要了。
+--                    0 表示还没压缩过。
+--
+-- 为什么不删掉被压缩的原文：
+--   用户往回翻的时候还要看得到完整记录。压缩只影响「喂给模型什么」，
+--   不影响「用户看到什么」。
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS summary_covers_id INTEGER NOT NULL DEFAULT 0;
+
 -- 消息：删会话时级联删
 CREATE TABLE IF NOT EXISTS messages (
     id          INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

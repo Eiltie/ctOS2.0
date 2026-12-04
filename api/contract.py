@@ -40,10 +40,12 @@ API = {
 
     # ---------- 闲聊 ----------
     "POST /chat": {
-        "desc": "闲聊 / 角色扮演，流式返回纯文本",
+        "desc": "闲聊 / 角色扮演，SSE 事件流",
         "request": ["messages", "session_id", "role_id", "image_ids"],
+        # 会话 id 在新会话的第一条 SESSION 事件里；响应头 X-Session-Id 仍然保留一份
         "response_headers": ["X-Session-Id"],
-        "content_type": "text/plain",
+        "content_type": "text/event-stream",
+        "notes": "传了 role_id 走角色扮演分支（不带工具，纯文本流）",
     },
 
     # ---------- 会话 ----------
@@ -62,6 +64,16 @@ API = {
     "DELETE /sessions/{id}": {
         "desc": "删会话",
         "response": ["deleted"],
+    },
+    "GET /sessions/{id}/memory": {
+        "desc": "看这个会话记住了什么（早期对话压缩成的摘要）",
+        # summary 为空表示还没压缩过，不是错误
+        "response": ["session_id", "summary", "covers_id"],
+        "notes": "covers_id 是摘要覆盖到第几条消息，0 表示还没压缩过",
+    },
+    "DELETE /sessions/{id}/memory": {
+        "desc": "清掉这个会话的记忆（消息记录不受影响）",
+        "response": ["cleared"],
     },
     "POST /sessions/delete-batch": {
         "desc": "批量删会话",
@@ -219,6 +231,10 @@ API = {
 # ASK_PLACE、ASK_SPOTS 这些，那些模块已经删了，事件也不会再发，
 # 留着只会让人以为系统还在用那套流程。
 SSE_KINDS = {
+    # ---------- 对话 ----------
+    "SESSION": "这一轮用的会话 id（/chat 的第一条事件）",
+    "IMAGE": "生成了一张图，带 image_id（/chat 生图工具产出）",
+
     # ---------- 智能出行 ----------
     "SAY": "一句进度说明 / 心跳（纯文本，不产生正文）",
     "TOOL": "开始调一个工具，带 name / args / text",
@@ -262,9 +278,11 @@ IMAGE_FIELDS = ["id", "rel_path", "mime", "byte_size"]
 
 # 契约版本：字段或事件有任何变化就改这个日期。
 # 前端 check-api-contract 会打印出来，方便确认两边对着的是同一版。
-#   2026-11-29  清掉旧架构（路线/攻略子图）残留：三个失效接口、
-#               七个不再发送的事件、SECTION_KEYS；补上 resume/pending/ping。
-CONTRACT_VERSION = "2026-11-29"
+#   2026-12-04 对话加了会话记忆：sessions 表加 summary / summary_covers_id，
+#               新增 GET/DELETE /sessions/{id}/memory。
+#   2026-11-30 对话改成 Agent + SSE：/chat 从 text/plain 变成 text/event-stream，
+#               新增 SESSION / IMAGE 两个事件，删掉正文里的 [IMAGE:id] 标记。
+CONTRACT_VERSION = "2026-12-04"
 
 
 def contract():

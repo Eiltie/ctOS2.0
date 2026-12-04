@@ -56,6 +56,19 @@ export interface ChatMessage {
   images: number[]
 }
 
+/**
+ * GET /sessions/{id}/memory 的返回：这个会话记住了什么。
+ *
+ * 聊长了之后，早期对话会被压成一段摘要（模型自己写的，第三人称）。
+ * summary 为空表示还没压缩过 —— 不是错误。
+ */
+export interface SessionMemory {
+  session_id: number
+  summary: string
+  /** 摘要覆盖到第几条消息；0 表示还没压缩过 */
+  covers_id: number
+}
+
 // ---------------------------------------------------------------- 图片附件
 
 /** POST /chat/attachment 的返回 */
@@ -228,6 +241,39 @@ export type TripEvent =
  * 现在历史记录一律走 TripAiOutput（它的字段是全量、带默认值的），
  * events.ts 的 turnFromHistory 直接按 Record 取，不需要单独的类型。
  */
+
+/**
+ * 对话的事件（POST /chat）
+ *
+ * 和出行的 TripEvent 形状一样，但语义不同：出行专门办出行的事，
+ * 对话是个通用入口，工具现在只有生图。
+ *
+ * 和旧版最大的区别：
+ *   旧版是 text/plain，会话 id 在响应头 X-Session-Id 里，
+ *   生成的图靠往正文尾巴贴 [IMAGE:id] 标记。现在全是事件，正文里不会再出现标记。
+ */
+export type ChatEvent =
+  /** 这一轮用的会话 id。新会话就是刚建的那个，前端靠它更新左侧列表 */
+  | { kind: 'SESSION'; session_id: number | null }
+  /** 进度提示 / 8 秒心跳。只显示在「正在做什么」，不产生内容 */
+  | { kind: 'SAY'; text: string }
+  /** 开始调一个工具。name 是工具名，args 是参数摘要，text 是给用户看的进度话 */
+  | {
+      kind: 'TOOL'
+      name: string
+      args: string
+      text: string
+    }
+  /** 工具跑完了。result 是结果摘要（生图这类成品工具是空串） */
+  | { kind: 'TOOL_OK'; name: string; result: string }
+  /** 生成了一张图。前端按 image_id 去 /chat/attachment/{id} 取 */
+  | { kind: 'IMAGE'; image_id: number }
+  /** 逐字推送 */
+  | { kind: 'TOKEN'; text: string }
+  /** 这一轮说完了，带完整正文 */
+  | { kind: 'DONE'; text: string }
+  /** 出错了。message 是可以直接给用户看的文案 */
+  | { kind: 'ERROR'; message: string }
 
 /** 客服的事件（POST /customer/chat） */
 export type CustomerEvent =

@@ -8,7 +8,7 @@
  * 那个文件不属于任何一个模块。
  */
 import { http } from '@/shared/api/http'
-import type { ChatMessage, ChatSession } from '@/shared/types/api'
+import type { ChatMessage, ChatSession, SessionMemory } from '@/shared/types/api'
 
 /** GET /sessions —— 本账号的全部会话（闲聊 + 角色，靠 role_id 区分） */
 export function listSessions(): Promise<ChatSession[]> {
@@ -33,4 +33,14 @@ export function deleteSession(sessionId: number): Promise<{ deleted: boolean }> 
  */
 export function deleteSessions(ids: number[]): Promise<{ deleted: number }> {
   return http.post<{ deleted: number }>('/sessions/delete-batch', { ids })
+}
+
+/** GET /sessions/{id}/memory —— 这个会话记住了什么 */
+export function getSessionMemory(sessionId: number): Promise<SessionMemory> {
+  return http.get<SessionMemory>(`/sessions/${sessionId}/memory`)
+}
+
+/** DELETE /sessions/{id}/memory —— 清掉记忆（消息记录不受影响） */
+export function clearSessionMemory(sessionId: number): Promise<{ cleared: boolean }> {
+  return http.delete<{ cleared: boolean }>(`/sessions/${sessionId}/memory`)
 }

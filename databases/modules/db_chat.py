@@ -6,7 +6,7 @@
 tenants 表不在这个文件里建，见 databases/common/db_tenant.py。
 """
 
-from databases.conn import DEFAULT_TENANT_ID, execute, execute_returning_id, query
+from databases.conn import DEFAULT_TENANT_ID, execute, execute_returning_id, query, query_one
 
 # 闲聊模块的表和增删改查
 
@@ -73,6 +73,52 @@ def get_recent_messages(session_id, limit=20, tenant_id=DEFAULT_TENANT_ID):
         (session_id, tenant_id, limit),
     )
     return list(reversed(rows))
+
+
+def get_messages_after(session_id, after_id, limit=60, tenant_id=DEFAULT_TENANT_ID):
+    """取 id 大于 after_id 的消息，按时间从早到晚返回。
+
+    用来「接着上次压缩的地方往下读历史」：after_id 就是 summary_covers_id。
+    """
+    rows = query(
+        "SELECT id, session_id, role, content, created_at "
+        "FROM messages "
+        "WHERE session_id = %s AND tenant_id = %s AND id > %s "
+        "ORDER BY id ASC LIMIT %s",
+        (session_id, tenant_id, int(after_id or 0), limit),
+    )
+    return rows
+
+
+def get_session_memory(session_id, tenant_id=DEFAULT_TENANT_ID):
+    """取这个会话的记忆：{"summary": ..., "summary_covers_id": ...}；没有返回空字典。"""
+    row = query_one(
+        "SELECT summary, summary_covers_id FROM sessions "
+        "WHERE id = %s AND tenant_id = %s",
+        (session_id, tenant_id),
+    )
+    return row or {}
+
+
+def save_session_memory(session_id, summary, covers_id, tenant_id=DEFAULT_TENANT_ID):
+    """写入会话记忆，返回是否更新成功。
+
+    covers_id：摘要覆盖到哪条消息。下次压缩从这里往后接着读。
+    """
+    return execute(
+        "UPDATE sessions SET summary = %s, summary_covers_id = %s "
+        "WHERE id = %s AND tenant_id = %s",
+        (summary or "", int(covers_id or 0), session_id, tenant_id),
+    ) > 0
+
+
+def clear_session_memory(session_id, tenant_id=DEFAULT_TENANT_ID):
+    """清掉会话记忆，回到「什么都没压缩过」的状态。"""
+    return execute(
+        "UPDATE sessions SET summary = '', summary_covers_id = 0 "
+        "WHERE id = %s AND tenant_id = %s",
+        (session_id, tenant_id),
+    ) > 0
 
 
 def get_session_messages(session_id, tenant_id=DEFAULT_TENANT_ID):

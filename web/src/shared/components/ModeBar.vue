@@ -50,8 +50,6 @@ function pick(mode: ModeDef) {
       <span>{{ mode.label }}</span>
       <span v-if="mode.soon" class="mode-soon">待上线</span>
     </button>
-
-    <span class="modebar-hint">新玩法会加在这里</span>
   </div>
 </template>
 
@@ -134,14 +132,6 @@ function pick(mode: ModeDef) {
   margin-left: 1px;
 }
 
-.modebar-hint {
-  margin-left: auto;
-  padding-left: var(--s-3);
-  font-size: var(--f-xs);
-  color: var(--c-text-3);
-  flex-shrink: 0;
-}
-
 /* ---------- 窄屏（≤ 768px）----------
    玩法条要横向滚动而不是换行。
    以后加更多玩法也不会把这一行撑成两行 */
@@ -155,11 +145,6 @@ function pick(mode: ModeDef) {
   }
 
   .modebar::-webkit-scrollbar {
-    display: none;
-  }
-
-  /* 右边那句「新玩法会加在这里」在手机上没位置，藏掉 */
-  .modebar-hint {
     display: none;
   }
 

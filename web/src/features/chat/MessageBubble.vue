@@ -9,7 +9,7 @@
  * 朝向说话人的那一角收小，让气泡有方向感；
  * 流式输出时会显示一个闪烁光标。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { UiMessage } from './store'
 import AttachmentImage from '@/shared/attachments/AttachmentImage.vue'
 import GeneratedImage from '@/shared/attachments/GeneratedImage.vue'
@@ -27,41 +27,29 @@ const emit = defineEmits<{
 const isUser = computed(() => props.message.role === 'user')
 const isStreaming = computed(() => props.message.streaming === true)
 
-/**
- * 从回复里拆出「生成的图」和「纯文字」。
- *
- * 后端在生图成功时会在流末尾追加一行 `[IMAGE:123]`。
- * 这里把它剥出来单独渲染成图片（带下载），剩下的才是正文。
- *
- * 为什么不在后端直接发结构化事件：
- *   /chat 返回的是纯文本流，加事件要改接口格式。
- *   在文本里放标记，接口形态不变，前端解析一下就行。
- */
-const IMAGE_MARK_RE = /\s*\[IMAGE:(\d+)\]\s*/g
+/** 正文。生成的图不再混在文字里，而是走 message.generated */
+const bodyText = computed(() => (props.message.content || '').trim())
 
-const parsed = computed(() => {
-  const raw = props.message.content || ''
-
-  const ids: number[] = []
-  const text = raw.replace(IMAGE_MARK_RE, (_match, id: string) => {
-    ids.push(Number(id))
-    return '\n'
-  })
-
-  return {
-    text: text.replace(/\n{3,}/g, '\n\n').trim(),
-    imageIds: ids,
-  }
-})
-
-/** 正文（可能带流式光标） */
-const bodyText = computed(() => parsed.value.text)
-
-/** 生成的图（后端追加标记的那些） */
-const generatedImages = computed(() => parsed.value.imageIds)
+/** 生成的图（IMAGE 事件推过来的） */
+const generatedImages = computed(() => props.message.generated ?? [])
 
 /** 用户上传的图（走 message.images） */
 const uploadedImages = computed(() => props.message.images)
+
+/** 工具调用痕迹 */
+const tools = computed(() => props.message.tools ?? [])
+
+/** 工具痕迹默认折叠：大多数人只关心结果，不关心过程 */
+const showTools = ref(false)
+
+/** 折叠状态的那行字：查了 2 项：正在画图 */
+const toolsSummary = computed(() => {
+  const labels = tools.value
+    .map((tool) => tool.text.replace(/^正在/, '').replace(/…$/, ''))
+    .filter(Boolean)
+  const unique = [...new Set(labels)]
+  return unique.length ? `用到了 ${unique.join('、')}` : '用到了工具'
+})
 
 const isEmptyStreaming = computed(
   () => isStreaming.value && !bodyText.value && generatedImages.value.length === 0,
@@ -92,8 +80,9 @@ const isEmptyStreaming = computed(
         />
       </div>
 
-      <!-- 正在等第一个字 -->
+      <!-- 正在等第一个字：显示在做什么（正在画图… / 正在思考…） -->
       <div v-if="isEmptyStreaming" class="msg-bubble msg-bubble--typing">
+        <span class="typing-text">{{ props.message.phase || '正在思考…' }}</span>
         <span class="dot" />
         <span class="dot" />
         <span class="dot" />
@@ -105,7 +94,22 @@ const isEmptyStreaming = computed(
         <span v-if="isStreaming" class="cursor" aria-hidden="true" />
       </div>
 
-      <!-- AI 生成的图：后端在流末尾追加 [IMAGE:id]，这里渲成图并给下载 -->
+      <!-- 工具调用痕迹：折叠起来，只有想看的用户才展开 -->
+      <div v-if="tools.length" class="msg-tools">
+        <button type="button" class="tools-toggle" @click="showTools = !showTools">
+          {{ showTools ? '▾' : '▸' }} {{ toolsSummary }}
+        </button>
+        <div v-if="showTools" class="tools-list">
+          <div v-for="tool in tools" :key="tool.uid" class="tool-row">
+            <span class="tool-state">{{ tool.done ? '✓' : '·' }}</span>
+            <span class="tool-name">{{ tool.name }}</span>
+            <span class="tool-args">{{ tool.args }}</span>
+            <div v-if="tool.result" class="tool-result">{{ tool.result }}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- AI 生成的图：IMAGE 事件推过来的，这里渲成图并给下载 -->
       <div v-if="generatedImages.length" class="msg-generated">
         <GeneratedImage
           v-for="id in generatedImages"
@@ -248,11 +252,18 @@ const isEmptyStreaming = computed(
   }
 }
 
-/* ---------- 等待中的三个点 ---------- */
+/* ---------- 等待中：一句在做什么 + 三个点 ---------- */
 .msg-bubble--typing {
   display: inline-flex;
+  align-items: center;
   gap: 4px;
-  padding: 14px 16px;
+  padding: 14px 0;
+}
+
+.typing-text {
+  font-size: var(--f-sm);
+  color: var(--c-text-3);
+  margin-right: 4px;
 }
 
 .dot {
@@ -282,6 +293,68 @@ const isEmptyStreaming = computed(
     opacity: 1;
     transform: translateY(-3px);
   }
+}
+
+/* ---------- 工具调用痕迹 ----------
+   默认折叠：它解释「结果是怎么来的」，是过程而不是内容。
+   放在正文和图片之间，展开后才占地方。 */
+.msg-tools {
+  margin-top: 2px;
+}
+
+.tools-toggle {
+  font-size: var(--f-sm);
+  color: var(--c-text-3);
+  padding: 2px 0;
+  text-align: left;
+  transition: color var(--t-fast) var(--ease);
+}
+
+.tools-toggle:hover {
+  color: var(--c-text-2);
+}
+
+.tools-list {
+  margin-top: var(--s-2);
+  padding: var(--s-2) var(--s-3);
+  border-left: 2px solid var(--c-line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.tool-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--f-xs);
+  color: var(--c-text-3);
+  line-height: 1.5;
+}
+
+.tool-state {
+  color: var(--c-text-3);
+  flex-shrink: 0;
+}
+
+.tool-name {
+  font-weight: 600;
+  color: var(--c-text-2);
+  flex-shrink: 0;
+}
+
+.tool-args {
+  font-family: var(--f-mono, monospace);
+  word-break: break-all;
+  opacity: 0.85;
+}
+
+.tool-result {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.8;
 }
 
 /* ---------- 图片 ---------- */

@@ -5,13 +5,14 @@
 """
 
 import asyncio
-import re
+import json
+import threading
 
 from fastapi import APIRouter, File, Header, HTTPException, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from api.deps import resolve_images, tenant_of
+from api.deps import resolve_images, sse_headers, tenant_of
 from databases.modules.db_chat import add_message_image, claim_image, get_image
 from databases.modules.db_roleplay import add_one_round, get_memory, get_role_id, is_my_session, link_role_session
 from modules.chat.attachments import (
@@ -31,29 +32,11 @@ from modules.chat.sessions import (
     save_ai_reply,
     save_user_message,
 )
+from modules.chat.memory import compress, should_compress
+from modules.chat.sse import stream_from_thread
 from modules.chat.stream import run_graph
 
 router = APIRouter(tags=["闲聊"])
-
-# 生图标记：[IMAGE:123]。modules/chat/stream.py 在流末尾追加。
-_IMAGE_MARK_RE = re.compile(r"\s*\[IMAGE:(\d+)\]\s*")
-
-
-def split_image_marks(text: str) -> tuple[str, list[int]]:
-    """把回复里的 [IMAGE:id] 标记拆出来。
-
-    返回（干净的文字, 图片 id 列表）。
-
-    为什么要拆：
-      标记是给前端看的，不能存进数据库正文——否则回放历史时
-      用户会看到一行 [IMAGE:42] 这种怪东西。
-      图本身靠 message_images 关联到消息上，回放时自然能显示。
-    """
-    ids = [int(m) for m in _IMAGE_MARK_RE.findall(text or "")]
-    cleaned = _IMAGE_MARK_RE.sub("\n", text or "").strip()
-    # 连续空行收成一个
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
-    return cleaned, ids
 
 
 def attach_generated_images(message_id, image_ids, session_id=None, tenant_id=None):
@@ -168,17 +151,31 @@ async def chat(req: ChatRequest, authorization: str | None = Header(default=None
                 raise HTTPException(status_code=400, detail="这个会话不是这个角色")
 
         async def role_gen():
-            """逐块产出角色的回复，全部发完再写库。"""
+            """逐块产出角色的回复。
+
+            写库分两步，和闲聊那边一致：
+              1. 读历史 + 存用户这句（在开跑之前）
+              2. 跑完再补存 AI 回复（被停止时用 finally 兜一次）
+            """
             memory = get_memory(tenant_id, role["id"])
+
+            # 必须先 load_history 再存：反过来的话本轮问题会重复进历史
             history = load_history(session_id, tenant_id=tenant_id)
-            collection = []
-
-            async for chunk in role_play_stream(role, history, req.messages, memory):
-                collection.append(chunk)
-                yield chunk
-
             save_user_message(session_id, req.messages, tenant_id=tenant_id)
-            save_ai_reply(session_id, "".join(collection), tenant_id=tenant_id)
+
+            collection = []
+            saved = False
+
+            try:
+                async for chunk in role_play_stream(role, history, req.messages, memory):
+                    collection.append(chunk)
+                    yield chunk
+
+                _save_role_reply(session_id, collection, tenant_id)
+                saved = True
+            finally:
+                if not saved:
+                    _save_role_reply(session_id, collection, tenant_id)
 
             # 每聊 6 轮整理一次记忆；放到后台做，不让用户等
             if add_one_round(tenant_id, role["id"]):
@@ -191,38 +188,140 @@ async def chat(req: ChatRequest, authorization: str | None = Header(default=None
     session_id = resolve_session(req.session_id, req.messages, tenant_id=tenant_id)
 
     async def gen():
-        """逐块产出模型回复，全部发完后再把本轮问答写库。"""
+        """把同步的对话图放进工作线程跑，事件原样转发。
+
+        写库分两步：
+          1. 读历史 + 存用户这句（在开跑之前）
+          2. 跑完再补存 AI 回复
+        这样用户中途点「停止」时，他说的那句还在，刷新不会整轮消失。
+        """
         history = load_history(session_id, tenant_id=tenant_id)
 
         # 有图时 content 是块数组，没有图时就是纯文字——build_user_message 内部分两路
         user_message = build_user_message(req.messages, image_paths, tenant_id=tenant_id)
         query = history + [user_message]
 
-        collection = []
-
-        # 传 tenant_id / session_id：这句是在让 AI 画图时，run_graph 会生图
-        # 并在流末尾追加 [IMAGE:id] 标记
-        async for chunks in run_graph(query, tenant_id=tenant_id, session_id=session_id):
-            collection.append(chunks)
-            yield chunks
-
-        raw_reply = "".join(collection)
-
-        # 存库前把图片标记拆出来：
-        #   · 标记是给前端的，不该进正文（历史回放会显示成一行怪东西）
-        #   · 图本身走 message_images，挂到这条 AI 回复上，回放时能正常显示
-        reply_text, image_ids = split_image_marks(raw_reply)
-
-        # 正文只存纯文字（图在 message_images 里），历史回放才不会被块数组弄崩
+        # 必须先 load_history 再存：反过来的话本轮问题会重复进历史
         message_id = save_user_message(session_id, req.messages, tenant_id=tenant_id)
         attach_images(message_id, image_records, session_id=session_id, tenant_id=tenant_id)
 
-        reply_id = save_ai_reply(session_id, reply_text, tenant_id=tenant_id)
+        text_parts = []
+        image_ids = []
+        saved = False
 
-        # 把生成的图挂到 AI 回复上（和用户上传的图走同一套关联）
-        if image_ids and reply_id:
-            attach_generated_images(reply_id, image_ids, session_id=session_id, tenant_id=tenant_id)
+        try:
+            async for event in stream_from_thread(
+                run_graph(query, tenant_id=tenant_id, session_id=session_id)
+            ):
+                # 顺手把正文和图片 id 收集下来，存库要用
+                payload = _event_payload(event)
+                if payload.get("kind") == "TOKEN":
+                    text_parts.append(payload.get("text") or "")
+                elif payload.get("kind") == "IMAGE":
+                    image_ids.append(payload.get("image_id"))
+                elif payload.get("kind") == "DONE":
+                    # DONE 带的是完整正文（比逐块拼更可靠），以它为准
+                    text_parts = [payload.get("text") or ""]
 
-    headers = {"X-Session-Id": str(session_id)} if session_id else {}
+                yield event
 
-    return StreamingResponse(gen(), media_type="text/plain", headers=headers)
+            _save_reply(session_id, text_parts, image_ids, tenant_id)
+            saved = True
+        finally:
+            # 用户点「停止」时，Starlette 会把生成器关掉，
+            # 这时上面那段不会跑完，走到这里。把已经收到的存下来，
+            # 免得这一轮整个消失。
+            if not saved:
+                _save_reply(session_id, text_parts, image_ids, tenant_id)
+
+        # 攒够一轮数就把早期对话压成摘要。
+        # 放后台跑：压缩要调一次模型，不能让用户等这一轮的回复出来之后再多等几秒。
+        _maybe_compress(session_id, tenant_id)
+
+    headers = dict(sse_headers())
+    if session_id:
+        # 响应头保留一份，方便调试和老的调试脚本；前端现在从 SESSION 事件拿
+        headers["X-Session-Id"] = str(session_id)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=headers)
+
+
+def _save_role_reply(session_id, chunks, tenant_id):
+    """角色扮演这一轮的回复写库。
+
+    和 _save_reply 一样，只是没有图片。被停止时也要把已经说出来的存下来。
+    """
+    if session_id is None:
+        return
+
+    reply_text = "".join(chunks).strip()
+    if not reply_text:
+        return
+
+    save_ai_reply(session_id, reply_text, tenant_id=tenant_id)
+
+
+def _save_reply(session_id, text_parts, image_ids, tenant_id):
+    """把这一轮的 AI 回复写库（正文 + 生成的图）。
+
+    为什么单独抽出来：
+      正常跑完时它会执行；但生成器被关掉（用户点停止）时不会走到后面的代码。
+      两种情况都要把已经收到的部分存下来 —— 半句话也比一片空白好，
+      至少用户知道自己当时说到哪儿了。
+
+    正文只存纯文字（图在 message_images 里），历史回放才不会被块数组弄崩。
+    """
+    if session_id is None:
+        return
+
+    reply_text = "".join(text_parts).strip()
+
+    # 一句话都没收到（比如刚开始就被停掉）就不写一条空回复
+    if not reply_text:
+        return
+
+    reply_id = save_ai_reply(session_id, reply_text, tenant_id=tenant_id)
+
+    # 把生成的图挂到 AI 回复上（和用户上传的图走同一套关联）
+    if image_ids and reply_id:
+        attach_generated_images(reply_id, image_ids, session_id=session_id, tenant_id=tenant_id)
+
+
+def _maybe_compress(session_id, tenant_id):
+    """这个会话攒够了就压一次摘要；不够就什么都不做。
+
+    放在后台线程里跑：
+      · 压缩要调一次模型，几百毫秒到几秒
+      · 它只是"整理记忆"，用户不需要等它
+      · 失败了也不影响任何东西，下次攒够再试
+    """
+    if session_id is None:
+        return
+
+    try:
+        if not should_compress(session_id, tenant_id):
+            return
+
+        threading.Thread(
+            target=compress,
+            args=(session_id, tenant_id),
+            daemon=True,
+        ).start()
+    except Exception as e:
+        print(f"[对话记忆] 触发压缩失败（不影响聊天）：{e}")
+
+
+def _event_payload(event: str) -> dict:
+    """把一条 SSE 字符串还原成 dict；不是合法事件就返回空字典。
+
+    只为了在转发的同时顺手取一下正文和图片 id，格式由 modules/chat/sse.py 保证。
+    """
+    try:
+        line = event.strip()
+        if line.startswith("data: "):
+            line = line[len("data: "):]
+        data = json.loads(line)
+    except (ValueError, AttributeError):
+        return {}
+
+    return data if isinstance(data, dict) else {}

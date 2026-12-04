@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 对话状态 —— 会话列表、当前会话的消息、流式发送。
  *
  * 为什么用模块级的 reactive 而不是 Pinia：
@@ -10,15 +10,45 @@
 import { computed, reactive } from 'vue'
 import type { ChatSession } from '@/shared/types/api'
 import { createImageQueue } from '@/shared/lib/imageQueue'
-import { deleteSession, deleteSessions, listMessages, listSessions } from './api'
+import { streamRequest } from '@/shared/api/stream'
+import {
+  clearSessionMemory,
+  deleteSession,
+  deleteSessions,
+  getSessionMemory,
+  listMessages,
+  listSessions,
+} from './api'
+
+/** 一次工具调用的痕迹，折叠在气泡下面 */
+export interface ToolTrace {
+  /** 递增 id，给列表做 key */
+  uid: number
+  /** 工具名 */
+  name: string
+  /** 参数摘要 */
+  args: string
+  /** 给用户看的进度话：正在画图… */
+  text: string
+  /** 结果摘要；还在跑就是空 */
+  result: string
+  /** 跑完了 */
+  done: boolean
+}
 
 export interface UiMessage {
   /** 前端自己的 id，用于列表 key；后端不返回消息 id */
   uid: number
   role: 'user' | 'assistant'
   content: string
-  /** 图片 id 列表 */
+  /** 图片 id 列表（用户上传的） */
   images: number[]
+  /** 这一轮 AI 生成的图（生图工具产出的） */
+  generated: number[]
+  /** 工具调用痕迹 */
+  tools: ToolTrace[]
+  /** 当前在做什么（心跳 / 工具进度话） */
+  phase: string
   /** 正在流式输出中（用于显示光标/动画） */
   streaming?: boolean
   /** 这一条失败了，附错误文案 */
@@ -49,6 +79,15 @@ interface State {
    * 发消息时带上它，后端就走角色扮演分支。
    */
   activeRoleId: string | null
+
+  /** 当前在做什么（顶部的进度话，一轮结束后清空） */
+  phase: string
+
+  /** 记忆弹窗开着没 */
+  memoryOpen: boolean
+  /** 这个会话记住了什么（空串 = 还没压缩过） */
+  memoryText: string
+  memoryLoading: boolean
 }
 
 /** 待发图片队列（实现在 shared/lib/imageQueue.ts，和出行共用一份逻辑） */
@@ -68,6 +107,12 @@ const state = reactive<State>({
   messagesLoading: false,
 
   activeRoleId: null,
+
+  phase: '',
+
+  memoryOpen: false,
+  memoryText: '',
+  memoryLoading: false,
 })
 
 /** 设置/清除当前角色（由角色扮演那边在开始会话时调用） */
@@ -179,12 +224,26 @@ async function openSession(sessionId: number, options: { preserveRole?: boolean 
 
   try {
     const rows = await listMessages(sessionId)
-    state.messages = rows.map((row) => ({
-      uid: nextUid(),
-      role: row.role,
-      content: row.content,
-      images: row.images ?? [],
-    }))
+    state.messages = rows.map((row) => {
+      // 后端把「挂在消息上的图」统一放在 images 里，不区分是谁的。
+      // 但界面上这两种图要分开渲染：
+      //   用户发的 → 冒泡上方，可以点开大图
+      //   AI 画的 → 正文下方，带下载按钮
+      // 所以按 role 分流。不分的后果是刷新之后 AI 画的图会跑到字上面，
+      // 看起来像用户自己发的，而且丢了下载按钮。
+      const images = row.images ?? []
+
+      return {
+        uid: nextUid(),
+        role: row.role,
+        content: row.content,
+        images: row.role === 'user' ? images : [],
+        // 历史回放不带工具痕迹：那些是过程，不是对话内容
+        generated: row.role === 'assistant' ? images : [],
+        tools: [],
+        phase: '',
+      }
+    })
   } catch (error) {
     state.messages = []
     state.streamError = error instanceof Error ? error.message : '消息加载失败'
@@ -204,6 +263,7 @@ function newChat() {
   state.messages = []
   state.streamError = ''
   state.messagesLoading = false
+  state.phase = ''
   clearImages()
 }
 
@@ -213,9 +273,8 @@ function newChat() {
  * 发一条消息并流式接收回复。
  *
  * 后端的行为（见 api/routes/chat.py）：
- *   - 只返回纯文本流
- *   - 会话 id 在响应头 X-Session-Id 里，不发事件
- *   - 所以新会话要靠这个响应头才知道自己的 id
+ *   - 返回 SSE 事件流（不再是纯文本）
+ *   - 会话 id 在第一条 SESSION 事件里（不再是响应头）
  *   - 带上 role_id 就走角色扮演分支（后端提示词、温度都不一样）
  *   - 带上 image_ids 就把图片拼进这一轮（先上传拿 id，再发消息）
  *
@@ -234,6 +293,7 @@ async function send(text: string, options: { imageIds?: number[]; roleId?: strin
   const finalContent = content || '（发了一张图片）'
 
   state.streamError = ''
+  state.phase = ''
 
   // 先把用户这句话放进列表，让界面立刻有反应
   state.messages.push({
@@ -241,6 +301,9 @@ async function send(text: string, options: { imageIds?: number[]; roleId?: strin
     role: 'user',
     content: finalContent,
     images: [...imageIds],
+    generated: [],
+    tools: [],
+    phase: '',
   })
 
   // 图片已经交给这条消息了，清空待发区
@@ -253,6 +316,9 @@ async function send(text: string, options: { imageIds?: number[]; roleId?: strin
     role: 'assistant',
     content: '',
     images: [],
+    generated: [],
+    tools: [],
+    phase: '',
     streaming: true,
   })
   state.messages.push(reply)
@@ -266,64 +332,117 @@ async function send(text: string, options: { imageIds?: number[]; roleId?: strin
   if (roleId) body.role_id = roleId
 
   await new Promise<void>((resolve) => {
-    // 这里需要读响应头，所以不能直接用 streamRequest（它不暴露 headers）。
-    // 用 fetch 手动处理，逻辑和 streamRequest 的纯文本分支一致。
-    void (async () => {
-      try {
-        const { getAuthToken } = await import('@/shared/api/http')
-        const controller = new AbortController()
-        abortStream = () => controller.abort()
-
-        const response = await fetch('/chat', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(getAuthToken() ? { Authorization: `Bearer ${getAuthToken()}` } : {}),
-          },
-          body: JSON.stringify(body),
-          signal: controller.signal,
-        })
-
-        if (!response.ok) {
-          throw new Error(`请求失败（${response.status}）`)
-        }
-
-        // 新会话的 id 藏在响应头里
-        const headerSessionId = response.headers.get('X-Session-Id')
-        if (headerSessionId) {
-          const id = Number(headerSessionId)
-          if (Number.isFinite(id)) {
-            state.currentSessionId = id
-            // 列表里还没有这条，刷新一下让新会话出现在左侧
-            void loadSessions({ silent: true })
-          }
-        }
-
-        const reader = response.body?.getReader()
-        if (!reader) throw new Error('服务器没有返回内容')
-
-        const decoder = new TextDecoder('utf-8')
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (value) reply.content += decoder.decode(value, { stream: true })
-        }
-        reply.content += decoder.decode()
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') {
-          // 用户主动停止：保留已经收到的部分
-          return
-        }
-        reply.error = error instanceof Error ? error.message : '发送失败'
-        state.streamError = reply.error
-      } finally {
-        reply.streaming = false
+    const abort = streamRequest('/chat', body, 'sse', {
+      onEvent: (event) => {
+        applyEvent(reply, event)
+      },
+      onDone: () => {
+        finish(reply)
         state.streaming = false
+        state.phase = ''
         abortStream = null
         resolve()
-      }
-    })()
+      },
+      onError: (error) => {
+        reply.error = error.message || '发送失败'
+        state.streamError = reply.error
+        finish(reply)
+        state.streaming = false
+        state.phase = ''
+        abortStream = null
+        resolve()
+      },
+    })
+
+    abortStream = abort
   })
+}
+
+/** 把一条事件应用到回复气泡上 */
+function applyEvent(reply: UiMessage, event: Record<string, unknown>) {
+  const kind = event.kind as string
+
+  switch (kind) {
+    case 'SESSION': {
+      const id = event.session_id
+      if (typeof id === 'number' && Number.isFinite(id)) {
+        const isNew = state.currentSessionId !== id
+        state.currentSessionId = id
+        // 列表里还没有这条，刷新一下让新会话出现在左侧
+        if (isNew) void loadSessions({ silent: true })
+      }
+      break
+    }
+
+    case 'SAY':
+      // 心跳也走这里。只在没有正文时显示，别盖住已经出来的内容
+      if (!reply.content && !reply.tools.length) {
+        reply.phase = String(event.text ?? '')
+        state.phase = reply.phase
+      }
+      break
+
+    case 'TOOL':
+      reply.tools.push({
+        uid: nextUid(),
+        name: String(event.name ?? ''),
+        args: String(event.args ?? ''),
+        text: String(event.text ?? ''),
+        result: '',
+        done: false,
+      })
+      if (!reply.content) {
+        reply.phase = String(event.text ?? '')
+        state.phase = reply.phase
+      }
+      break
+
+    case 'TOOL_OK': {
+      const name = String(event.name ?? '')
+      // 找到最近一条同名、还没跑完的调用，把结果填上
+      for (let i = reply.tools.length - 1; i >= 0; i -= 1) {
+        const tool = reply.tools[i]
+        if (!tool || tool.name !== name || tool.done) continue
+        tool.result = String(event.result ?? '')
+        tool.done = true
+        break
+      }
+      break
+    }
+
+    case 'IMAGE': {
+      const id = Number(event.image_id)
+      if (Number.isFinite(id) && !reply.generated.includes(id)) {
+        reply.generated.push(id)
+      }
+      break
+    }
+
+    case 'TOKEN':
+      reply.content += String(event.text ?? '')
+      reply.phase = ''
+      state.phase = ''
+      break
+
+    case 'DONE':
+      // DONE 带完整正文，比逐块拼可靠，以它为准
+      reply.content = String(event.text ?? reply.content)
+      reply.phase = ''
+      state.phase = ''
+      break
+
+    case 'ERROR':
+      reply.error = String(event.message ?? '这次没跑通')
+      break
+  }
+}
+
+/** 流结束时收尾 */
+function finish(reply: UiMessage) {
+  reply.streaming = false
+  reply.phase = ''
+  // 还没跑完的工具标记一下，别让它们一直转
+  for (const tool of reply.tools) tool.done = true
 }
 
 /** 停止生成。已经收到的内容保留 */
@@ -331,6 +450,50 @@ function stopStream() {
   abortStream?.()
   abortStream = null
   state.streaming = false
+  state.phase = ''
+}
+
+// ---------------------------------------------------------------- 记忆
+
+/**
+ * 打开「它记得什么」面板。
+ *
+ * 记忆是模型自己写的摘要，可能记错、可能记了不该记的。
+ * 用户能看见才谈得上纠正，看不见就只能一直错下去。
+ */
+async function openMemory(sessionId: number | null) {
+  if (sessionId === null) return
+
+  state.memoryOpen = true
+  state.memoryText = ''
+  state.memoryLoading = true
+
+  try {
+    const result = await getSessionMemory(sessionId)
+    state.memoryText = result.summary || ''
+  } catch {
+    // 查不到就当空，不打断用户
+    state.memoryText = ''
+  } finally {
+    state.memoryLoading = false
+  }
+}
+
+function closeMemory() {
+  state.memoryOpen = false
+  state.memoryText = ''
+}
+
+/** 清掉这个会话的记忆。消息记录不受影响，只是模型不再"记得"早期对话 */
+async function wipeMemory(sessionId: number | null) {
+  if (sessionId === null) return
+
+  try {
+    await clearSessionMemory(sessionId)
+    state.memoryText = ''
+  } catch (error) {
+    state.streamError = error instanceof Error ? error.message : '清空失败'
+  }
 }
 
 // ---------------------------------------------------------------- 对外
@@ -354,12 +517,14 @@ export const chatStore = {
   stopStream,
   setActiveRole,
 
+  // 记忆
+  openMemory,
+  closeMemory,
+  wipeMemory,
+
   // 图片
   imageQueue: images,
   addImage,
   removeImage,
   clearImages,
 }
-
-
-

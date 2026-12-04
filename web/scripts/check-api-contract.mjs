@@ -49,6 +49,8 @@ const FRONTEND_API = {
   'GET /sessions/{id}/messages': { response_item: ['role', 'content', 'images'] },
   'DELETE /sessions/{id}': { response: ['deleted'] },
   'POST /sessions/delete-batch': { request: ['ids'], response: ['deleted'] },
+  'GET /sessions/{id}/memory': { response: ['session_id', 'summary', 'covers_id'] },
+  'DELETE /sessions/{id}/memory': { response: ['cleared'] },
 
   // ---- 附件 ----
   'POST /chat/attachment': { response: ['image_id', 'mime', 'bytes', 'url'] },
@@ -82,10 +84,14 @@ const FRONTEND_API = {
 /**
  * 前端处理的 SSE 事件类型。
  *
- * 和 features/trip/events.ts 的 switch、customer/store.ts 的 switch 对齐。
- * 后端实际只发这 8 种（见 api/contract.py 的 SSE_KINDS）。
+ * 和 features/chat/store.ts 的 applyEvent、features/trip/events.ts 的 switch、
+ * customer/store.ts 的 switch 对齐。
+ * 后端实际只发这 10 种（见 api/contract.py 的 SSE_KINDS）。
  */
 const FRONTEND_SSE_KINDS = [
+  // 对话
+  'SESSION',
+  'IMAGE',
   // 智能出行
   'SAY',
   'TOOL',

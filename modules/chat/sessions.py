@@ -16,7 +16,8 @@ from databases.modules.db_chat import (
     create_session,
     delete_session,
     delete_message_images,
-    get_recent_messages,
+    get_messages_after,
+    get_session_memory,
     get_session_messages,
     images_of_message,
     images_of_messages,
@@ -26,25 +27,72 @@ from databases.modules.db_chat import (
 # 会话列表里显示的标题长度
 TITLE_LIMIT = 14
 
-# 喂给模型的多轮上下文条数
-HISTORY_LIMIT = 10
+# 喂给模型的多轮上下文，按**字数**算而不是按条数。
+#
+# 为什么不再按条数：
+#   以前是 HISTORY_LIMIT = 10 条，也就是 5 轮问答。
+#   聊到第 6 轮，第 1 轮就彻底不见了。
+#   更要紧的是它按「条」算：一条 500 字的长回答和一条「嗯」占一样的配额，
+#   实际上下文在几百到几千字之间乱跳，完全不可控。
+#
+# 8000 字大约 5000~8000 token，对闲聊足够。
+# 换成字数之后，十几轮日常短对话能整个装下，一条长回答也不会一口气挤掉好几轮。
+HISTORY_CHAR_BUDGET = 8000
+
+# 一次最多从库里取多少条候选。
+#
+# 取多了再在内存里按字数截，比在 SQL 里算字数简单得多，也不慢：
+# 8000 字预算下，50 条短消息也就两三千字，远远够用。
+# 真要聊到几百轮，取最近 50 条也覆盖住了预算，没必要多查。
+HISTORY_FETCH_LIMIT = 50
 
 
 def load_history(session_id, tenant_id=DEFAULT_TENANT_ID) -> list:
-    """取最近 HISTORY_LIMIT 条消息，转成模型可用的消息列表；读失败返回空列表。"""
-    history_messages = []
+    """取最近的对话历史，总字数不超过 HISTORY_CHAR_BUDGET；读失败返回空列表。
 
+    从最近往前数，装满预算就停 —— 所以丢掉的是最早的，不是中间的。
+
+    已经压进摘要的那部分（summary_covers_id 之前的）不再读进来：
+    那段内容已经变成摘要了，再带一份原文等于说了两遍，白占预算。
+    """
     if session_id is None:
-        return history_messages
+        return []
 
     try:
-        for message in get_recent_messages(session_id, limit=HISTORY_LIMIT, tenant_id=tenant_id):
-            if message["role"] == "user":
-                history_messages.append(HumanMessage(content=message["content"]))
-            else:
-                history_messages.append(AIMessage(content=message["content"]))
+        memory = get_session_memory(session_id, tenant_id=tenant_id)
+        covered = int(memory.get("summary_covers_id") or 0)
+    except Exception as e:
+        print(f"[数据库] 读取会话记忆失败：{e}")
+        covered = 0
+
+    try:
+        rows = get_messages_after(
+            session_id, covered, limit=HISTORY_FETCH_LIMIT, tenant_id=tenant_id
+        )
     except Exception as e:
         print(f"[数据库] 读取历史失败：{e}")
+        return []
+
+    # 从最近一条往前累加，装到预算满为止。
+    # 至少保留最近一条：否则一条超长回答就会把历史清空，
+    # 这一轮等于完全没有上下文 —— 比「只带一条」更糟。
+    kept = []
+    total = 0
+
+    for row in reversed(rows):
+        length = len(row["content"] or "")
+        if kept and total + length > HISTORY_CHAR_BUDGET:
+            break
+        kept.append(row)
+        total += length
+
+    # 上面是从后往前收的，转回时间顺序
+    history_messages = []
+    for message in reversed(kept):
+        if message["role"] == "user":
+            history_messages.append(HumanMessage(content=message["content"]))
+        else:
+            history_messages.append(AIMessage(content=message["content"]))
 
     return history_messages
 
