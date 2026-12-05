@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 移动端侧栏抽屉。
+ * 侧栏容器。
  *
- * 桌面端：**什么都不做**，直接把内容原样渲染出来（侧栏是常驻的）。
+ * 桌面端：常驻侧栏，可以通过顶栏按钮收起（收起状态记在 sidebar.ts）。
  * 移动端：内容变成从左滑出的抽屉，盖一层半透明遮罩，点遮罩或按 ESC 关掉。
  *
  * 为什么用组件包一层而不是在每个页面的 aside 上写 @media：
@@ -14,8 +14,9 @@
  *   桌面端如果也渲染遮罩层，会挡住点击。
  *   纯 CSS 做不出「桌面端不渲染遮罩」这件事 —— 遮罩始终在 DOM 里。
  */
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { drawer } from '@/shared/lib/drawer'
+import { sidebar } from '@/shared/lib/sidebar'
 
 /**
  * 桌面端侧栏的宽度。
@@ -30,6 +31,9 @@ const props = withDefaults(
 )
 
 const isMobile = ref(drawer.isMobile())
+
+/** 桌面端侧栏是否收起 */
+const collapsed = computed(() => sidebar.collapsed.value)
 
 /** 视口变化时重新判断（比如手机横竖屏切换、桌面拖动窗口） */
 function onResize() {
@@ -84,9 +88,18 @@ watch(
 </script>
 
 <template>
-  <!-- 桌面端：原样渲染，不加任何包装 -->
-  <div v-if="!isMobile" class="sidebar-desktop" :style="{ width: props.width }">
-    <slot />
+  <!-- 桌面端：常驻侧栏；收起时宽度过渡到 0，内容仍保留在 DOM 里 -->
+  <div
+    v-if="!isMobile"
+    class="sidebar-desktop"
+    :class="{ 'sidebar-desktop--collapsed': collapsed }"
+    :style="{ width: collapsed ? '0px' : props.width }"
+    :aria-hidden="collapsed ? 'true' : undefined"
+    :inert="collapsed ? true : undefined"
+  >
+    <div class="sidebar-inner" :style="{ width: props.width }">
+      <slot />
+    </div>
   </div>
 
   <!-- 移动端：抽屉 -->
@@ -114,6 +127,26 @@ watch(
   flex-shrink: 0;
   background: var(--c-bg-sidebar);
   border-right: 1px solid var(--c-line);
+  overflow: hidden;
+  transition:
+    width var(--t-normal) var(--ease-soft),
+    border-right-width var(--t-normal) var(--ease-soft),
+    border-right-color var(--t-normal) var(--ease-soft);
+}
+
+/* 收起：宽度归零，右边框也收掉，避免留下一条 1px 的竖线。
+   内容宽度固定住，不然过渡过程中列表会被挤扁、文字乱跳。 */
+.sidebar-desktop--collapsed {
+  border-right-width: 0;
+  border-right-color: transparent;
+}
+
+.sidebar-inner {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex-shrink: 0;
   overflow: hidden;
 }
 

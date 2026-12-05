@@ -159,14 +159,122 @@ def all_role_session_ids(tenant_id):
     return {row["session_id"]: row["role_id"] for row in rows}
 
 
+def get_role_mood(tenant_id, role_id):
+    """取这个角色此刻的心情；没有返回空字符串。"""
+    row = query_one(
+        "SELECT mood FROM role_play_memories WHERE tenant_id = %s AND role_id = %s",
+        (tenant_id, role_id),
+    )
+    return (row.get("mood") or "") if row else ""
+
+
+def save_role_mood(tenant_id, role_id, mood):
+    """写入角色此刻的心情。"""
+    execute(
+        "INSERT INTO role_play_memories (tenant_id, role_id, mood) "
+        "VALUES (%s, %s, %s) "
+        "ON CONFLICT (tenant_id, role_id) DO UPDATE SET "
+        "mood = EXCLUDED.mood, updated_at = CURRENT_TIMESTAMP",
+        (tenant_id, role_id, mood or ""),
+    )
+
+
 def get_memory(tenant_id, role_id):
-    """取这个角色的记忆摘要；没有就返回空字符串。"""
+    """取这个角色的记忆摘要；没有就返回空字符串。
+
+    这一段是早期版本的 200 字摘要，现在仍然写、仍然读得到（兼容老数据），
+    但角色说话主要靠下面三个状态字段。
+    """
     row = query_one(
         "SELECT summary FROM role_play_memories "
         "WHERE tenant_id = %s AND role_id = %s",
         (tenant_id, role_id),
     )
     return row["summary"] if row else ""
+
+
+def get_role_state(tenant_id, role_id):
+    """取这个角色对用户的状态：看法 / 记得的事 / 答应过的事。
+
+    返回 dict，三个键都在（没有就是空字符串）。
+    """
+    row = query_one(
+        "SELECT state_perception, state_events, state_promises "
+        "FROM role_play_memories WHERE tenant_id = %s AND role_id = %s",
+        (tenant_id, role_id),
+    )
+    if not row:
+        return {"perception": "", "events": "", "promises": ""}
+
+    return {
+        "perception": row.get("state_perception") or "",
+        "events": row.get("state_events") or "",
+        "promises": row.get("state_promises") or "",
+    }
+
+
+def save_role_state(tenant_id, role_id, perception="", events="", promises="", summary=None):
+    """写入角色状态。
+
+    summary 传 None 表示「不动老摘要」，传字符串表示顺带更新它。
+    """
+    if summary is None:
+        execute(
+            "INSERT INTO role_play_memories "
+            "(tenant_id, role_id, state_perception, state_events, state_promises) "
+            "VALUES (%s, %s, %s, %s, %s) "
+            "ON CONFLICT (tenant_id, role_id) DO UPDATE SET "
+            "state_perception = EXCLUDED.state_perception, "
+            "state_events = EXCLUDED.state_events, "
+            "state_promises = EXCLUDED.state_promises, "
+            "updated_at = CURRENT_TIMESTAMP",
+            (tenant_id, role_id, perception, events, promises),
+        )
+    else:
+        execute(
+            "INSERT INTO role_play_memories "
+            "(tenant_id, role_id, state_perception, state_events, state_promises, summary) "
+            "VALUES (%s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (tenant_id, role_id) DO UPDATE SET "
+            "state_perception = EXCLUDED.state_perception, "
+            "state_events = EXCLUDED.state_events, "
+            "state_promises = EXCLUDED.state_promises, "
+            "summary = EXCLUDED.summary, "
+            "updated_at = CURRENT_TIMESTAMP",
+            (tenant_id, role_id, perception, events, promises, summary),
+        )
+
+
+def get_session_memory(session_id, tenant_id):
+    """取某个角色会话的记忆（这次聊到哪了）；没有返回空字符串。"""
+    row = query_one(
+        "SELECT state_events FROM role_play_session_memories "
+        "WHERE session_id = %s AND tenant_id = %s",
+        (session_id, tenant_id),
+    )
+    return (row.get("state_events") or "") if row else ""
+
+
+def save_session_memory(session_id, tenant_id, state_events):
+    """写入某个角色会话的记忆。"""
+    execute(
+        "INSERT INTO role_play_session_memories (session_id, tenant_id, state_events) "
+        "VALUES (%s, %s, %s) "
+        "ON CONFLICT (session_id) DO UPDATE SET "
+        "state_events = EXCLUDED.state_events, updated_at = CURRENT_TIMESTAMP",
+        (session_id, tenant_id, state_events or ""),
+    )
+
+
+def get_session_messages_for_role(session_id, tenant_id, limit=12):
+    """取某个会话最近几条消息，用来整理会话记忆。"""
+    rows = query(
+        "SELECT role, content FROM messages "
+        "WHERE session_id = %s AND tenant_id = %s "
+        "ORDER BY id DESC LIMIT %s",
+        (session_id, tenant_id, limit),
+    )
+    return list(reversed(rows))
 
 
 def save_memory(tenant_id, role_id, summary):
@@ -181,10 +289,18 @@ def save_memory(tenant_id, role_id, summary):
 
 
 def clear_memory(tenant_id, role_id):
-    """把这个角色的记忆全部删掉。"""
+    """把这个角色的记忆全部删掉（包括状态和所有会话记忆）。"""
     execute(
         "DELETE FROM role_play_memories WHERE tenant_id = %s AND role_id = %s",
         (tenant_id, role_id),
+    )
+    # 会话记忆按「这个角色开过的会话」清
+    execute(
+        "DELETE FROM role_play_session_memories "
+        "WHERE tenant_id = %s AND session_id IN "
+        "(SELECT session_id FROM role_play_sessions "
+        " WHERE tenant_id = %s AND role_id = %s)",
+        (tenant_id, tenant_id, role_id),
     )
 
 
@@ -222,7 +338,12 @@ def add_one_round(tenant_id, role_id, every=6):
 
 
 def get_role_messages(tenant_id, role_id, limit=12):
-    """取这个角色最近几条消息，用来做记忆摘要（所有会话合在一起）。"""
+    """取这个角色最近几条消息（所有会话合在一起）。
+
+    用来整理**角色级**记忆：他对用户的整体看法是跨会话累积的，
+    "他上次跟我说了什么"本来就该是整体的感觉。
+    单个会话"这次聊到哪了"另外用 get_session_messages_for_role 取。
+    """
     rows = query(
         "SELECT m.role, m.content FROM messages m "
         "JOIN role_play_sessions r ON r.session_id = m.session_id "

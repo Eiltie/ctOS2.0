@@ -14,6 +14,7 @@ from databases.modules.db_roleplay import (
     delete_custom_role,
     get_memory,
     get_role_id,
+    get_role_state,
     is_my_session,
     link_role_session,
 )
@@ -217,12 +218,35 @@ def roleplay_session(session_id: int, authorization: str | None = Header(default
 
 @router.get("/memory/{role_id}")
 def roleplay_memory(role_id: str, authorization: str | None = Header(default=None)):
-    """查这个角色记住了什么，前端可以显示"它还记着……"。"""
+    """查这个角色记住了什么，前端可以显示"它还记着……"。
+
+    memory 仍然是**一个字符串**（前端读的就是它），只是内容换成了
+    角色口吻的三项：看法 / 记得的事 / 答应过的事，一行一项。
+    老数据只有 summary 时，返回那个摘要。
+    """
     tenant_id = tenant_of(authorization)
     if get_role(role_id, tenant_id) is None:
         raise HTTPException(status_code=404, detail="没有这个角色")
 
-    return {"role_id": role_id, "memory": get_memory(tenant_id, role_id)}
+    state = get_role_state(tenant_id, role_id)
+
+    lines = []
+    if state["perception"]:
+        lines.append(f"对你的看法：{state['perception']}")
+    if state["events"]:
+        lines.append(f"记得的事：{state['events']}")
+    if state["promises"]:
+        lines.append(f"答应过的事：{state['promises']}")
+
+    # 三项都没有就退回老摘要（老数据），保证界面上不会突然变空
+    memory = "\n".join(lines) if lines else get_memory(tenant_id, role_id)
+
+    return {
+        "role_id": role_id,
+        "memory": memory,
+        # 结构化版本，以后前端要做更细的展示可以直接用
+        "state": state,
+    }
 
 
 @router.post("/memory/clear")

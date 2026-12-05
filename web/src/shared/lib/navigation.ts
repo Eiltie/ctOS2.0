@@ -31,6 +31,8 @@ export interface ModuleDef {
   icon: Component | string
   /** 这个模块下的玩法。空数组表示没有玩法概念（出行、客服就是这样） */
   modes: ModeDef[]
+  /** 这个模块的页面有没有左侧列表（决定顶栏是否显示收起按钮） */
+  hasSidebar: boolean
 }
 
 /**
@@ -39,7 +41,7 @@ export interface ModuleDef {
  * 角色扮演是「对话」下面的一个玩法，不是独立模块——
  * 后端的角色会话也复用闲聊的会话表，关系是一致的。
  */
-const CHAT_MODES: ModeDef[] = [
+export const CHAT_MODES: ModeDef[] = [
   { route: 'chat', label: '闲聊', icon: '💬' },
   { route: 'chat-roles', label: '角色扮演', icon: '🎭' },
 ]
@@ -51,18 +53,21 @@ export const MODULES: ModuleDef[] = [
     label: '对话',
     icon: 'M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.8-.8L3 20.5l1.4-4.1A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4z',
     modes: CHAT_MODES,
+    hasSidebar: true,
   },
   {
     path: '/trip',
     label: '出行',
     icon: 'M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11z',
     modes: [],
+    hasSidebar: true,
   },
   {
     path: '/customer',
     label: '客服',
     icon: 'M4 13a8 8 0 0 1 16 0v3.5a2.5 2.5 0 0 1-2.5 2.5H15',
     modes: [],
+    hasSidebar: false,
   },
 ]
 

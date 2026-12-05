@@ -1,11 +1,12 @@
 <script setup lang="ts">
 /**
- * 玩法条 —— 模块内部的玩法切换。
+ * 玩法切换 —— 对话模块内部的「闲聊 / 角色扮演」。
  *
- * 为什么要有这一条：
- *   玩法放在顶栏里，玩法一多就把顶栏挤乱了。
- *   单独一条横栏之后，加玩法只是在数组里追加一项，
- *   横向会自动排开（窄屏可以滑动），顶栏和页面布局都不用动。
+ * 它原来是一条横贯页面顶部的玩法条，现在收进对话侧栏顶部。
+ * 这样主内容区不用为了切换玩法让出一整行，
+ * 同时玩法仍然在「对话」自己的导航区域里，层级不乱。
+ *
+ * 玩法多了也不怕：这一条可以横向滚动，不会把侧栏撑宽。
  */
 import { useRoute, useRouter } from 'vue-router'
 import type { ModeDef } from '@/shared/lib/navigation'
@@ -30,8 +31,6 @@ function pick(mode: ModeDef) {
 
 <template>
   <div class="modebar" role="tablist" aria-label="玩法">
-    <span class="modebar-label">玩法</span>
-
     <button
       v-for="mode in props.modes"
       :key="mode.route"
@@ -57,13 +56,13 @@ function pick(mode: ModeDef) {
 .modebar {
   display: flex;
   align-items: center;
-  gap: var(--s-2);
-  padding: 10px var(--s-6);
+  gap: 4px;
+  padding: 10px 12px;
   background: var(--c-bg-sidebar);
   border-bottom: 1px solid var(--c-line);
   flex-shrink: 0;
 
-  /* 玩法多的时候横向滚动，不换行、不撑破布局 */
+  /* 玩法多的时候横向滚动，不换行、不撑宽侧栏 */
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -72,43 +71,35 @@ function pick(mode: ModeDef) {
   display: none;
 }
 
-.modebar-label {
-  font-size: var(--f-sm);
-  font-weight: 650;
-  color: var(--c-text-3);
-  letter-spacing: 0.3px;
-  flex-shrink: 0;
-  margin-right: 2px;
-}
-
 .mode {
   display: flex;
+  flex: 1 0 auto;
   align-items: center;
-  gap: 7px;
-  padding: 7px var(--s-3);
-  border: 1.5px solid var(--c-line);
-  /* 玩法做成胶囊，比方块更柔 */
-  border-radius: var(--r-pill);
-  background: var(--c-bg);
-  font-size: var(--f-base);
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  font-size: var(--f-sm);
   color: var(--c-text-2);
-  flex-shrink: 0;
+  white-space: nowrap;
   transition:
     border-color var(--t-fast) var(--ease-soft),
     color var(--t-fast) var(--ease-soft),
     background var(--t-fast) var(--ease-soft),
-    transform var(--t-fast) var(--ease-soft);
+    box-shadow var(--t-fast) var(--ease-soft);
 }
 
 .mode:hover:not(.mode--active):not(.mode--soon) {
-  border-color: var(--c-line-hover);
+  background: var(--c-bg-hover);
   color: var(--c-text);
-  transform: translateY(-1px);
 }
 
 .mode--active {
-  border-color: var(--c-line-strong);
-  background: var(--c-bg-soft);
+  border-color: var(--c-line);
+  background: var(--c-bg);
+  box-shadow: var(--sh-sm);
   color: var(--c-text);
   font-weight: 600;
 }
@@ -133,45 +124,14 @@ function pick(mode: ModeDef) {
 }
 
 /* ---------- 窄屏（≤ 768px）----------
-   玩法条要横向滚动而不是换行。
-   以后加更多玩法也不会把这一行撑成两行 */
+   抽屉里的宽度和桌面侧栏差不多，只需要稍微收一点内边距 */
 @media (max-width: 768px) {
   .modebar {
-    padding: 6px var(--m-pad);
-    gap: var(--s-2);
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-  }
-
-  .modebar::-webkit-scrollbar {
-    display: none;
-  }
-
-  /* 「玩法」这个前置标签也藏掉，省地方 */
-  .modebar-label {
-    display: none;
+    padding: 8px 10px;
   }
 
   .mode {
-    padding: 5px 11px;
-    font-size: var(--f-xs);
-    white-space: nowrap;
-    flex-shrink: 0;
-    gap: 4px;
-    /* 手机上不要那个大圆角阴影，显得笨重 */
-    box-shadow: none;
-    border: 1px solid var(--c-line);
+    padding: 7px 10px;
   }
-
-  /* 选中的那个也要有清晰的边界，不然分不清哪个是当前玩法 */
-  .mode--active {
-    border-color: var(--c-line-strong);
-  }
-
-  .mode-icon {
-    font-size: var(--f-sm);
-  }
-}</style>
-
-
+}
+</style>

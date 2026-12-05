@@ -14,14 +14,15 @@ from pydantic import BaseModel
 
 from api.deps import resolve_images, sse_headers, tenant_of
 from databases.modules.db_chat import add_message_image, claim_image, get_image
-from databases.modules.db_roleplay import add_one_round, get_memory, get_role_id, is_my_session, link_role_session
+from databases.modules.db_roleplay import add_one_round, get_memory, get_role_id, get_session_messages_for_role, is_my_session, link_role_session
 from modules.chat.attachments import (
     MAX_IMAGES_PER_MESSAGE,
     BadImage,
     read_image,
     save_image,
 )
-from modules.chat.roleplay.memory import refresh_memory
+from modules.chat.roleplay.memory import build_memory_text, refresh_role_state, refresh_session_memory
+from modules.chat.roleplay.mood import refresh_mood
 from modules.chat.roleplay.roles import get_role
 from modules.chat.roleplay.stream import role_play_stream
 from modules.chat.sessions import (
@@ -157,7 +158,7 @@ async def chat(req: ChatRequest, authorization: str | None = Header(default=None
               1. 读历史 + 存用户这句（在开跑之前）
               2. 跑完再补存 AI 回复（被停止时用 finally 兜一次）
             """
-            memory = get_memory(tenant_id, role["id"])
+            memory = build_memory_text(tenant_id, role["id"], session_id=session_id)
 
             # 必须先 load_history 再存：反过来的话本轮问题会重复进历史
             history = load_history(session_id, tenant_id=tenant_id)
@@ -167,7 +168,9 @@ async def chat(req: ChatRequest, authorization: str | None = Header(default=None
             saved = False
 
             try:
-                async for chunk in role_play_stream(role, history, req.messages, memory):
+                async for chunk in role_play_stream(
+                    role, history, req.messages, memory, tenant_id=tenant_id
+                ):
                     collection.append(chunk)
                     yield chunk
 
@@ -177,9 +180,15 @@ async def chat(req: ChatRequest, authorization: str | None = Header(default=None
                 if not saved:
                     _save_role_reply(session_id, collection, tenant_id)
 
-            # 每聊 6 轮整理一次记忆；放到后台做，不让用户等
+            # 心情每轮都可能变，但每轮都重抽一次太贵。
+            # 用「聊了几轮」的奇偶来判断：每两轮更新一次，够跟上情绪变化又不至于太频繁。
+            _refresh_mood_periodically(tenant_id, role, session_id)
+
+            # 每聊 6 轮整理一次记忆；放到后台做，不让用户等。
+            # 两层都更新：角色级（换会话还认识你）和会话级（这次聊到哪了）
             if add_one_round(tenant_id, role["id"]):
-                asyncio.create_task(refresh_memory(tenant_id, role["id"], role["name"]))
+                asyncio.create_task(refresh_role_state(tenant_id, role["id"], role["name"]))
+                asyncio.create_task(refresh_session_memory(tenant_id, role["id"], session_id))
 
         headers = {"X-Session-Id": str(session_id)}
         return StreamingResponse(role_gen(), media_type="text/plain", headers=headers)
@@ -244,6 +253,30 @@ async def chat(req: ChatRequest, authorization: str | None = Header(default=None
         headers["X-Session-Id"] = str(session_id)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=headers)
+
+
+def _refresh_mood_periodically(tenant_id, role, session_id):
+    """隔几轮重新抽一次角色的心情。
+
+    为什么不用 add_one_round 那个计数器：
+        那个是给记忆用的（6 轮一次），心情变化比记忆快得多。
+        用消息条数判断更直接：每聊满两轮（4 条消息）就重抽一次。
+
+    放后台跑：抽心情要调一次模型，不能让用户等。
+    """
+    try:
+        rows = get_session_messages_for_role(session_id, tenant_id, limit=4)
+        # 每两轮更新一次：消息数是 4 的倍数（开场白 1 条 + 问答成对）
+        if len(rows) < 4 or (len(rows) - 1) % 4 != 0:
+            return
+
+        threading.Thread(
+            target=refresh_mood,
+            args=(tenant_id, role["id"], role["name"], session_id),
+            daemon=True,
+        ).start()
+    except Exception as e:
+        print(f"[角色心情] 触发更新失败（不影响聊天）：{e}")
 
 
 def _save_role_reply(session_id, chunks, tenant_id):

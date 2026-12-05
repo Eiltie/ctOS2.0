@@ -111,7 +111,22 @@ CREATE TABLE IF NOT EXISTS role_play_sessions (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 角色记住的事：按「租户 + 角色」存一篇摘要
+-- 角色记住的事：按「租户 + 角色」存。
+--
+-- 早期只有 summary（一段 200 字摘要）。现在拆成三项「状态」，都是**角色口吻**，
+-- 不是客观记录：
+--   state_perception  他对用户的看法（"这小子有点意思，但太怂"）
+--   state_events      记得发生过的、具体的事（"跟他聊过荒坂塔那次"）
+--   state_promises    他答应过用户的事（"说好下次带他去夜之城"）
+--
+-- 为什么不用数值（好感度 72 之类）：
+--   模型拿到一串数字反而不知道该怎么说话；一句人话它能直接演出来。
+--   "我看这小子有点烦了" 比 "耐心: 30" 有用得多。
+--
+-- 为什么按角色存而不是按会话：
+--   换个会话跟同一个角色聊，它应该还记得你 —— 这是角色扮演和普通聊天的区别。
+--   但"这次聊到哪了"属于会话（见下面的 role_play_session_memories），
+--   不该带到别的会话里去。
 CREATE TABLE IF NOT EXISTS role_play_memories (
     tenant_id   INTEGER     NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     role_id     TEXT        NOT NULL,
@@ -120,6 +135,26 @@ CREATE TABLE IF NOT EXISTS role_play_memories (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (tenant_id, role_id)
 );
+
+-- 老库补列
+ALTER TABLE role_play_memories ADD COLUMN IF NOT EXISTS state_perception TEXT NOT NULL DEFAULT '';
+ALTER TABLE role_play_memories ADD COLUMN IF NOT EXISTS state_events TEXT NOT NULL DEFAULT '';
+ALTER TABLE role_play_memories ADD COLUMN IF NOT EXISTS state_promises TEXT NOT NULL DEFAULT '';
+
+-- 角色此刻的心情：一句人话（"正烦着呢，不想搭理他"）。
+-- 决定它这会儿配不配合 —— 有了这个，"知道但不好好说"才有依据，
+-- 不是随机糊弄，而是"他这会儿就这态度"。
+ALTER TABLE role_play_memories ADD COLUMN IF NOT EXISTS mood TEXT NOT NULL DEFAULT '';
+
+-- 单个会话的记忆：这次聊到哪了。换会话就换一份，不带到别处。
+CREATE TABLE IF NOT EXISTS role_play_session_memories (
+    session_id   INTEGER     PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    tenant_id    INTEGER     NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    state_events TEXT        NOT NULL DEFAULT '',
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS ix_role_session_mem_tenant ON role_play_session_memories (tenant_id);
 
 -- 用户自己写的角色
 CREATE TABLE IF NOT EXISTS role_play_roles (

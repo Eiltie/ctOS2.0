@@ -5,7 +5,7 @@
  * 顶栏只放「模块」，不放玩法。
  * 玩法在对话页内部那条玩法条上 —— 玩法再多也不会挤爆顶栏。
  */
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MODULES, moduleOfRoute } from '@/shared/lib/navigation'
 import { authStore } from '@/shared/auth/authStore'
@@ -13,19 +13,50 @@ import AccountMenu from '@/shared/auth/AccountMenu.vue'
 import AuthDialog from '@/shared/auth/AuthDialog.vue'
 import FeedbackDialog from '@/shared/components/FeedbackDialog.vue'
 import { drawer } from '@/shared/lib/drawer'
+import { sidebar } from '@/shared/lib/sidebar'
 
 const route = useRoute()
 const router = useRouter()
 
 const currentModule = computed(() => moduleOfRoute(route.name))
 
+/** 只有带左侧列表的模块才显示收起按钮（客服没有侧栏） */
+const hasSidebar = computed(() => currentModule.value.hasSidebar)
+
+/** 桌面端是否已收起侧栏 */
+const collapsed = computed(() => sidebar.collapsed.value)
+
+/** 当前视口是不是手机尺寸（按钮的文案和点击行为要跟着变） */
+const isMobile = ref(drawer.isMobile())
+
+function onResize() {
+  isMobile.value = drawer.isMobile()
+}
+
+onMounted(() => window.addEventListener('resize', onResize))
+onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+
+/** 按钮文案：手机端永远说「打开侧栏」，桌面端才是收起/展开 */
+const sidebarAction = computed(() => {
+  if (isMobile.value) return '打开侧栏'
+  return collapsed.value ? '展开侧栏' : '收起侧栏'
+})
+
 /** 登录/注册弹层、反馈弹层 */
 const authOpen = ref(false)
 const feedbackOpen = ref(false)
 
-/** 移动端：打开侧栏抽屉 */
-function toggleDrawer() {
-  drawer.toggle()
+/**
+ * 顶栏左侧的侧栏按钮：
+ *   手机端 → 打开抽屉
+ *   桌面端 → 收起 / 展开常驻侧栏
+ */
+function toggleSidebar() {
+  if (isMobile.value) {
+    drawer.toggle()
+    return
+  }
+  sidebar.toggle()
 }
 
 function go(path: string) {
@@ -36,16 +67,21 @@ function go(path: string) {
 <template>
   <header class="topbar">
     <!--
-      移动端：打开侧栏抽屉的汉堡按钮。
-      桌面端隐藏（侧栏是常驻的，不需要按钮）。
+      侧栏按钮。
+      手机端：打开侧栏抽屉（汉堡图标）。
+      桌面端：收起 / 展开常驻侧栏（面板图标，箭头跟着状态转）。
     -->
     <button
+      v-if="hasSidebar"
       type="button"
       class="drawer-btn"
-      aria-label="打开侧栏"
-      @click="toggleDrawer"
+      :aria-label="sidebarAction"
+      :title="sidebarAction"
+      @click="toggleSidebar"
     >
+      <!-- 手机端：汉堡 -->
       <svg
+        class="icon-drawer"
         width="19"
         height="19"
         viewBox="0 0 24 24"
@@ -56,6 +92,24 @@ function go(path: string) {
         aria-hidden="true"
       >
         <path d="M4 7h16M4 12h16M4 17h16" />
+      </svg>
+
+      <!-- 桌面端：面板 + 收起/展开方向 -->
+      <svg
+        class="icon-collapse"
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.9"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M9 4v16" />
+        <path :d="collapsed ? 'M14 9l3 3-3 3' : 'M17 9l-3 3 3 3'" />
       </svg>
     </button>
 
@@ -234,9 +288,9 @@ function go(path: string) {
    移动端（≤ 768px）
    ============================================================================ */
 
-/* 汉堡按钮：桌面端不显示 */
+/* 侧栏按钮：桌面端用来收起/展开侧栏，手机端打开抽屉 */
 .drawer-btn {
-  display: none;
+  display: grid;
   width: 34px;
   height: 34px;
   border-radius: var(--r-md);
@@ -249,6 +303,15 @@ function go(path: string) {
   background: var(--c-bg-soft);
 }
 
+/* 桌面端显示面板图标；手机端换成汉堡（见下方 @media） */
+.icon-drawer {
+  display: none;
+}
+
+.icon-collapse {
+  display: block;
+}
+
 @media (max-width: 768px) {
   .topbar {
     gap: var(--s-2);
@@ -258,6 +321,15 @@ function go(path: string) {
 
   .drawer-btn {
     display: grid;
+  }
+
+  /* 手机上侧栏是抽屉，按钮图标换回汉堡 */
+  .icon-drawer {
+    display: block;
+  }
+
+  .icon-collapse {
+    display: none;
   }
 
   /* 手机上品牌只留图标，省地方 */

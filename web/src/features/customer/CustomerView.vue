@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 /**
  * 智能客服。
  *
@@ -232,6 +232,9 @@ function pickSuggestion(text: string) {
   display: flex;
   min-height: 0;
   min-width: 0;
+  /* 给 TurnNavigator 的容器查询用：按内容区宽度决定导航条是否浮起来 */
+  position: relative;
+  container: conversation / inline-size;
 }
 
 .customer-column {

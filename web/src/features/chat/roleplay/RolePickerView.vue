@@ -12,7 +12,7 @@
  */
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import SessionList from '../SessionList.vue'
+import ChatSidebar from '../ChatSidebar.vue'
 import SidebarDrawer from '@/shared/components/SidebarDrawer.vue'
 import { chatStore } from '../store'
 import { roleplayStore } from './store'
@@ -83,7 +83,7 @@ async function pick(role: RoleCard) {
 <template>
   <div class="roles-view">
     <SidebarDrawer>
-      <SessionList />
+      <ChatSidebar />
     </SidebarDrawer>
 
     <main class="roles-main">
