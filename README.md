@@ -16,12 +16,12 @@
 </p>
 
 <p>
-  <img src="screenshot/ctOS_trip01.png" width="49%" alt="出行：给出多条方案让人选">
-  <img src="screenshot/ctOS_trip02.png" width="49%" alt="出行：景点清单让人勾选">
+  <img src="screenshot/ctOS_trip.png" width="49%" alt="出行">
+  <img src="screenshot/ctOS_customer_open.png" width="49%" alt="智能客服（右侧浮层）">
 </p>
 
 <p>
-  <img src="screenshot/ctOS_customer01.png" width="49%" alt="智能客服">
+  <img src="screenshot/ctOS_customer_answer.png" width="49%" alt="智能客服回答">
   <img src="screenshot/ctOS_login.png" width="49%" alt="登录">
 </p>
 

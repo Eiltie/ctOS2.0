@@ -1,5 +1,6 @@
 /**
  * 导航结构 —— 顶栏有哪些模块、每个模块有哪些玩法，都写在这里。
+ * （客服不在其中，它是浮层，见 shared/lib/customerPanel.ts）
  *
  * 为什么单独一个文件：
  *   顶栏、左侧列表、玩法条都要知道这些信息。
@@ -29,7 +30,7 @@ export interface ModuleDef {
   label: string
   /** 顶栏图标 */
   icon: Component | string
-  /** 这个模块下的玩法。空数组表示没有玩法概念（出行、客服就是这样） */
+  /** 这个模块下的玩法。空数组表示没有玩法概念（出行就是这样） */
   modes: ModeDef[]
   /** 这个模块的页面有没有左侧列表（决定顶栏是否显示收起按钮） */
   hasSidebar: boolean
@@ -46,7 +47,13 @@ export const CHAT_MODES: ModeDef[] = [
   { route: 'chat-roles', label: '角色扮演', icon: '🎭' },
 ]
 
-/** 顶栏的三个模块 */
+/**
+ * 顶栏的两个模块。
+ *
+ * 客服**不在这里**：它不是一个模块，没有自己的页面、列表和路由，
+ * 是壳层上的一个浮层（右下角按钮 / 顶栏右侧按钮随时可开）。
+ * 见 features/customer/CustomerPanel.vue。
+ */
 export const MODULES: ModuleDef[] = [
   {
     path: '/chat',
@@ -62,20 +69,15 @@ export const MODULES: ModuleDef[] = [
     modes: [],
     hasSidebar: true,
   },
-  {
-    path: '/customer',
-    label: '客服',
-    icon: 'M4 13a8 8 0 0 1 16 0v3.5a2.5 2.5 0 0 1-2.5 2.5H15',
-    modes: [],
-    hasSidebar: false,
-  },
 ]
+
+/** 客服的图标（顶栏右侧的小按钮用；它不在 MODULES 里，所以单独放） */
+export const CUSTOMER_ICON = 'M4 13a8 8 0 0 1 16 0v3.5a2.5 2.5 0 0 1-2.5 2.5H15'
 
 /** 根据当前路由名，判断属于哪个模块 */
 export function moduleOfRoute(routeName: string | symbol | undefined | null): ModuleDef {
   const name = String(routeName ?? '')
 
   if (name.startsWith('trip')) return MODULES[1]!
-  if (name.startsWith('customer')) return MODULES[2]!
-  return MODULES[0]! // 对话是默认
+  return MODULES[0]! // 对话是默认（也没有 customer 这条路了）
 }

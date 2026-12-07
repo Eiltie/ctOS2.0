@@ -198,6 +198,19 @@ defineExpose({ clear, focus: () => textarea.value?.focus() })
 .composer {
   padding: 12px var(--s-6) var(--s-5);
   flex-shrink: 0;
+  /*
+   * 整条输入区往左让出客服悬浮球的位置。
+   *
+   * 悬浮球是 fixed 定位、贴在窗口右下角（24px 处，48px 见方）的。
+   * 出行页的输入区就落在右下角，实测发送按钮和悬浮球两个矩形是相交的
+   * （桌面：球 1368~1416，发送键 1338~1370），点发送会点到客服上去。
+   * 对话页因为输入区更高、按钮在中间，没撞上，但两侧对齐的逻辑是一样的。
+   *
+   * 让的是「整条右侧」，不是只缩右边 —— 只缩一侧会让输入框偏心，
+   * 和上面消息列的中线对不齐。
+   * 64px = 48(球) + 16(间隙)。改这里之前先确认 CustomerLauncher 的尺寸没变。
+   */
+  padding-right: calc(var(--s-6) + 48px + var(--s-4));
 }
 
 .composer-box {
@@ -319,6 +332,17 @@ defineExpose({ clear, focus: () => textarea.value?.focus() })
   .composer-send {
     width: 38px;
     height: 38px;
+  }
+
+  /*
+   * 让位规则必须写在这个手机查询**里面、并且在 padding 简写之后**。
+   *
+   * 上面那行 `padding: 6px var(--m-pad)` 是简写，会把桌面上设的
+   * padding-right 一起覆盖掉 —— 之前写在外层，手机上就失效了，
+   * 出行页的发送按钮照样被悬浮球压住（实测手机：球 328~376，发送键 325~363）。
+   */
+  .composer {
+    padding-right: calc(var(--m-pad) + 48px + var(--s-2));
   }
 }</style>
 

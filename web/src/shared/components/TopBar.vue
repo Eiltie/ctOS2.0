@@ -1,19 +1,24 @@
 <script setup lang="ts">
 /**
- * 顶栏：品牌 + 三个模块 + 右侧状态。
+ * 顶栏：品牌 + 模块 + 右侧（账号、客服）。
  *
  * 顶栏只放「模块」，不放玩法。
  * 玩法在对话页内部那条玩法条上 —— 玩法再多也不会挤爆顶栏。
+ *
+ * 客服为什么在右侧而不是模块 tab：
+ *   它没有自己的页面，是一个随时能开的浮层（见 CustomerPanel.vue）。
+ *   放在 tab 里会让人以为要切换页面；放右侧更适合「随手打开」的东西。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { MODULES, moduleOfRoute } from '@/shared/lib/navigation'
+import { CUSTOMER_ICON, MODULES, moduleOfRoute } from '@/shared/lib/navigation'
 import { authStore } from '@/shared/auth/authStore'
 import AccountMenu from '@/shared/auth/AccountMenu.vue'
 import AuthDialog from '@/shared/auth/AuthDialog.vue'
 import FeedbackDialog from '@/shared/components/FeedbackDialog.vue'
 import { drawer } from '@/shared/lib/drawer'
 import { sidebar } from '@/shared/lib/sidebar'
+import { customerPanel } from '@/shared/lib/customerPanel'
 
 const route = useRoute()
 const router = useRouter()
@@ -144,6 +149,29 @@ function go(path: string) {
     </nav>
 
     <div class="topbar-right">
+      <!-- 客服：随时能开的浮层，不是页面切换 -->
+      <button
+        type="button"
+        class="customer-btn"
+        :class="{ 'customer-btn--active': customerPanel.open.value }"
+        title="智能客服"
+        aria-label="智能客服"
+        @click="customerPanel.toggle()"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path :d="CUSTOMER_ICON" />
+        </svg>
+        <span class="customer-btn-text">客服</span>
+      </button>
+
       <!-- 账号：访客显示「访客」，点开能登录/注册/反馈 -->
       <AccountMenu
         v-if="!authStore.state.booting"
@@ -272,6 +300,42 @@ function go(path: string) {
   text-overflow: ellipsis;
 }
 
+/* ---------- 客服按钮（右侧，不是 tab） ---------- */
+.customer-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 34px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-md);
+  color: var(--c-text-2);
+  font-size: var(--f-base);
+  transition:
+    color var(--t-fast) var(--ease-soft),
+    background var(--t-fast) var(--ease-soft);
+}
+
+.customer-btn:hover {
+  color: var(--c-text);
+  background: var(--c-bg-soft);
+}
+
+/* 浮层开着时按钮保持「按下」的样子，告诉用户再点一下就关 */
+.customer-btn--active {
+  color: var(--c-coffee);
+  background: var(--c-bg-hover);
+}
+
+.customer-btn svg {
+  width: 17px;
+  height: 17px;
+  opacity: 0.8;
+}
+
+.customer-btn--active svg {
+  opacity: 1;
+}
+
 .avatar {
   width: 30px;
   height: 30px;
@@ -368,6 +432,16 @@ function go(path: string) {
   .topbar-right {
     gap: 0;
     flex-shrink: 0;
+  }
+
+  /* 手机上客服按钮只留图标（和顶栏标签同一个逻辑） */
+  .customer-btn-text {
+    display: none;
+  }
+
+  .customer-btn {
+    gap: 0;
+    padding: 0 var(--s-2);
   }
 
   /* 账号名占地方，手机上只留头像（点开菜单里能看到全名） */
